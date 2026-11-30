@@ -398,5 +398,24 @@ ck('Settings has Background movement: Gentle, Very slow, Off; the phone\'s Reduc
    'Background movement</h3>' in _pg and 'id="moSeg"' in _pg and '["slow", "Gentle"], ["slower", "Very slow"], ["off", "Off"]' in _pg and 'prefers-reduced-motion: reduce' in _pg)
 ck('...with it Off the still glow is back and nothing moves', 'html.mo #bg { display: block; } html.mo #app::before, html.mo #app::after { display: none; }' in _pg)
 
+# notes: a title, then a description; the Notes list shows only the title (30/11/2026: "Only the title should show
+# when I open notes tab. Now it lists completely.")
+import personal as _P
+ck("a long note typed in one go: short title cut at a word, the rest is the description, nothing lost",
+   _P.split_title("Remind me to collect the signed certificate from the consultant office on Sobha Hartland villa 908 and ask about the advance")
+   == ("Remind me to collect the signed certificate from the…", "…consultant office on Sobha Hartland villa 908 and ask about the advance"))
+ck("...a short first sentence is the title", _P.split_title("Check advance recovery on 908. Then reply to accounts with the figures.")
+   == ("Check advance recovery on 908.", "Then reply to accounts with the figures."))
+ck("...the first line is the title, the next lines the description", _P.split_title("Buy milk\nand bread\nand eggs") == ("Buy milk", "and bread\nand eggs"))
+ck("...a short note stays as it is", _P.split_title("Call the bank") == ("Call the bank", ""))
+long_ = "Ask the consultant whether the advance recovery on project 908 leaves out the variations and send it to accounts"
+q = c.post(f"/users/personal/quick?k={K}", headers=D, json={"text": "note: " + long_}).json()
+ck("quick / voice note: saved as title + description", len(q["title"]) <= 61 and q["body"] and (q["title"].rstrip("…") + " " + q["body"].lstrip("…")).replace("  ", " ").startswith(long_[:40]), q)
+_pg = open('../portal/me.html', encoding='utf-8').read()
+ck("the note sheet has Title, then Description", 'id="e-title"' in _pg and '<label for="e-text">Description</label>' in _pg and 'p.title = $("e-title").value.trim()' in _pg)
+ck("the list shows only the title (and a small Details tag when there is more)", '<div class="t1">${esc(i.title || (i.body || "").split("\\n")[0])}</div>' in _pg
+   and "≡ Details" in _pg and 'esc(i.title)}${isNote(i) && i.body' not in _pg)
+ck("...an old note saved as one long line shows two lines, then …", ".it .t1 { font-size: 16px; line-height: 1.3; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2;" in _pg)
+
 print("\n" + ("ALL PASS" if not FAIL else f"{len(FAIL)} FAILED"))
 sys.exit(1 if FAIL else 0)

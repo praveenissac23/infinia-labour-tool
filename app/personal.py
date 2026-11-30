@@ -541,6 +541,32 @@ def items(s: PersonalSettings = Depends(me), db: Session = Depends(get_db)):
     return {"items": [_dict(r) for r in rows], "now": dubai_now().isoformat(timespec="minutes")}
 
 
+TITLE_MAX = 60
+
+
+def split_title(text):
+    """A note typed or spoken in one go -> (title, description), 30/11/2026: the Notes list shows only the title.
+    The first line, or the first sentence, is the title when it is short; otherwise the title is cut at a word
+    near 60 letters and the rest goes into the description - nothing is lost."""
+    t = (text or "").strip()
+    if not t:
+        return "", ""
+    first, _, rest = t.partition("\n")
+    first, rest = first.strip(), rest.strip()
+    if len(first) <= TITLE_MAX:
+        return first, rest
+    m = re.match(r"^(.{8,%d}?[.!?])\s+(.*)$" % TITLE_MAX, first, re.S)     # a short first sentence
+    if m:
+        head, tail = m.group(1), m.group(2)
+    else:
+        cut = first.rfind(" ", 0, TITLE_MAX + 1)
+        cut = cut if cut >= 20 else TITLE_MAX
+        head, tail = first[:cut].rstrip(" ,;:-") + "…", first[cut:].strip()
+        if head.endswith("…"):
+            tail = "…" + tail
+    return head, (tail + ("\n" + rest if rest else "")).strip()
+
+
 @router.post("/users/personal/quick")
 def quick(payload: dict = Body(...), s: PersonalSettings = Depends(me), db: Session = Depends(get_db)):
     """The type-or-speak box: read the line and save it."""
@@ -552,9 +578,7 @@ def quick(payload: dict = Body(...), s: PersonalSettings = Depends(me), db: Sess
     if not p["title"]:
         raise HTTPException(400, "Say or type what it is.")
     i = PersonalItem(user_id=s.user_id)
-    title, body = p["title"], ""
-    if len(title) > 500:                         # a long note: the rest goes under it, nothing lost
-        title, body = title[:500], title[500:]
+    title, body = split_title(p["title"])         # a long note: a short title, the rest as its description
     _apply(i, {"kind": p["kind"], "title": title, "body": body,
                "tag": p["tag"], "repeat": p["repeat"],
                "due_on": p["due_on"].isoformat() if p["due_on"] else "", "due_time": p["due_time"]})

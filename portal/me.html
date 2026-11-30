@@ -6,7 +6,7 @@
      Only at its own secret address (?k=...), only with the owner's login + PIN once per device. -->
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<meta name="me-build" content="94d728d83b20">
+<meta name="me-build" content="bf05ee415c55">
 <meta name="referrer" content="no-referrer">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -57,10 +57,11 @@
   .tick { width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--tick); flex: none; display: grid; place-items: center; }
   .tick.done { background: var(--grn); border-color: var(--grn); color: #fff; font-size: 14px; }
   .it .tx { flex: 1; min-width: 0; }
-  .it .t1 { font-size: 16px; line-height: 1.3; word-break: break-word; }
+  .it .t1 { font-size: 16px; line-height: 1.3; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }   /* an old note saved as one long line: two lines, then … */
   .it .t2 { font-size: 12.5px; color: var(--mute); margin-top: 2px; }
   .it .rt { text-align: right; font-size: 13px; font-weight: 700; color: var(--mute); white-space: nowrap; }
   .it .later { display: inline-block; margin-top: 2px; padding: 6px 0 6px 10px; font-size: 13px; color: var(--redtx); font-weight: 700; }
+  .tg.dt { background: var(--soft); color: var(--mute); }
   .tg { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; margin-right: 4px; }
   .tg.work { background: var(--redbg); color: var(--redtx); } .tg.personal { background: var(--purbg); color: var(--purtx); }
   .empty { text-align: center; color: var(--mute); padding: 50px 20px; font-size: 15px; line-height: 1.5; }
@@ -598,8 +599,8 @@ function rowHtml(i, b) {
   const ev = i.kind === "event";
   return swipeWrap(i, `<div class="it${b === "overdue" ? " od" : ""}${ev ? " ev" : ""}" data-id="${i.id}">
     <button class="tick${i.done_at ? " done" : ""}" onclick="event.stopPropagation(); ${i.done_at ? "undo" : "tick"}(${i.id}, this)" aria-label="Done">${i.done_at ? "✓" : ""}</button>
-    <div class="tx" onclick="edit(${i.id})"><div class="t1">${esc(i.title)}${isNote(i) && i.body ? " " + esc(i.body) : ""}</div>
-      <div class="t2"><span class="tg ${i.tag}">${i.tag === "work" ? "Work" : "Personal"}</span>${ev ? '<span class="tg ev">Calendar</span>' : ""}${isNote(i) && i.done_at ? '<span class="tg">Note</span>' : ""}${i.repeat ? "↻ " + i.repeat + " " : ""}${b === "overdue" ? (late ? `${late} day${late > 1 ? "s" : ""} late` : "late") : ""}${!isNote(i) && i.body ? " · " + esc(i.body.slice(0, 40)) : ""}</div></div>
+    <div class="tx" onclick="edit(${i.id})"><div class="t1">${esc(i.title || (i.body || "").split("\n")[0])}</div>
+      <div class="t2"><span class="tg ${i.tag}">${i.tag === "work" ? "Work" : "Personal"}</span>${i.body && i.title ? '<span class="tg dt" title="Has a description">≡ Details</span>' : ""}${ev ? '<span class="tg ev">Calendar</span>' : ""}${isNote(i) && i.done_at ? '<span class="tg">Note</span>' : ""}${i.repeat ? "↻ " + i.repeat + " " : ""}${b === "overdue" ? (late ? `${late} day${late > 1 ? "s" : ""} late` : "late") : ""}${!isNote(i) && i.body ? " · " + esc(i.body.slice(0, 40)) : ""}</div></div>
     <div class="rt" onclick="edit(${i.id})">${esc(tm)}${i.remind_at && !i.reminded ? BELL : ""}${i.pinned ? "📌" : ""}${!i.done_at && isNote(i) && (b === "overdue" || b === "today") ? `<span class="later" onclick="event.stopPropagation(); later(${i.id})">Later ›</span>` : ""}</div></div>`);
 }
 function counts() {
@@ -1063,7 +1064,9 @@ function edit(id, day, kind) {
   const k = i.kind, ev = k === "event", rb = remBefore(src && (isNote(src) ? "note" : src.kind) === k ? i : null, k);
   sheet(`<h3>${id ? "Edit" : "New"} ${K1[k]}</h3>
     <div class="f"><div class="seg">${["note", "event"].map(x => `<button class="${x === k ? "on" : ""}" onclick="edit(${id || 0}, '${i.due_on || day || ""}', '${x}')">${{ event: "Calendar", note: "Note" }[x]}</button>`).join("")}</div></div>
-    <div class="f"><textarea id="e-text" style="min-height:${ev ? "12vh" : "20vh"}" placeholder="${ev ? "What is it? (meeting with…)" : "Write it…"}">${esc(i.title + (i.body ? "\n" + i.body : ""))}</textarea></div>
+    <div class="f"><label for="e-title">Title</label><input id="e-title" maxlength="500" enterkeyhint="next" placeholder="${ev ? "What is it? (meeting with…)" : "Title"}" value="${esc(i.title)}"
+      onkeydown="if(event.key==='Enter'){event.preventDefault();$('e-text').focus()}"></div>
+    <div class="f"><label for="e-text">Description</label><textarea id="e-text" style="min-height:${ev ? "9vh" : "18vh"}" placeholder="Details (optional)">${esc(i.body || "")}</textarea></div>
     <div class="f"><div class="seg" id="e-tag">${["personal", "work"].map(t => `<button class="${i.tag === t ? "on" : ""}" data-t="${t}" onclick="segOn(this)">${t === "work" ? "Work" : "Personal"}</button>`).join("")}</div></div>
     ${ev ? "" : `<div class="qw"><span>Remind me</span>${WHENS().map(([k, l]) => `<button type="button" onclick="setWhen('${k}')">${l}</button>`).join("")}<button type="button" onclick="setWhen('')">No date</button></div>`}
     <div class="row2"><div class="f"><label>${ev ? "Date" : "Remind me on"}</label><input id="e-date" type="date" value="${i.due_on}"></div><div class="f"><label>Time</label><input id="e-time" type="time" value="${i.due_time}"></div></div>
@@ -1075,14 +1078,14 @@ function edit(id, day, kind) {
     ${ev ? "" : `<div class="f"><label><input type="checkbox" id="e-pin" ${i.pinned ? "checked" : ""} style="width:auto;margin-right:8px">Pin to the top</label></div>`}
     </details>
     <div class="acts">${id ? `<button class="btn del" onclick="del(${id})">Delete</button>` : ""}<button class="btn" onclick="closeSheet()">Cancel</button><button class="btn pri" onclick="saveEdit(${id || 0}, '${k}')">Save</button></div>`);
-  if (!id) setTimeout(() => $("e-text").focus(), 250);
+  if (!id) setTimeout(() => $("e-title").focus(), 250);
 }
 function segOn(b) { b.parentNode.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); }
 async function saveEdit(id, kind) {
   const p = { kind, tag: document.querySelector("#e-tag .on").dataset.t };
-  const v = $("e-text").value.trim(); if (!v) { $("e-text").focus(); return; }
-  const first = v.split("\n")[0], rest = v.split("\n").slice(1).join("\n").trim();
-  p.title = first.slice(0, 500); p.body = (first.slice(500) + (rest ? "\n" + rest : "")).trim();
+  p.title = $("e-title").value.trim().slice(0, 500); p.body = $("e-text").value.trim();
+  if (!p.title && p.body) { const ls = p.body.split("\n"); p.title = ls[0].slice(0, 500); p.body = ls.slice(1).join("\n").trim(); }   // only a description typed: its first line is the title
+  if (!p.title) { $("e-title").focus(); toast("Give it a title"); return; }
   if ($("e-pin")) p.pinned = $("e-pin").checked;
   p.due_on = $("e-date").value; p.due_time = $("e-date").value ? $("e-time").value : ""; p.repeat = p.due_on ? $("e-rep").value : "";
   p.remind_before = p.due_on ? $("e-rem").value : "";          // no date = a plain note, no ring
