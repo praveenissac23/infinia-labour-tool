@@ -4177,6 +4177,51 @@ def with_blanks(model, inputs):
     return out
 
 
+# ---- "Revised Contract Value" off the first page (30/11/2026) -------------------------------------------------
+# Asked: the boxed "Revised Contract Value .... AED" row comes off page 1 (IPA) of every project's bill, with the
+# empty row after it, so "Payment Summary" sits one usual gap under "Interim Bill No / Issue Date". The row stays in
+# the workbook (hidden), so the contract value is still worked out and used wherever a sheet needs it. Put on new
+# bills and bills still being made only - a bill sent for approval or signed prints exactly as it went out.
+RCV_RE = re.compile(r"^\s*revised\s+contract\s+(value|sum|amount)\s*:?\s*$", re.I)
+
+
+def contract_value_rows(model, inputs=None):
+    """{sheet: [rows]} to leave out of page 1: the "Revised Contract Value" row and, when it sits between two empty
+    rows, the empty row under it (two gaps would be left otherwise)."""
+    s = model["sheets"][0] if model.get("sheets") else None
+    if not s:
+        return {}
+    inp = (inputs or {}).get(s["name"]) or {}
+    rows = {}
+    for k, x in s["cells"].items():
+        r, c = (int(v) for v in k.split(","))
+        v = inp.get(k, x.get("v"))
+        if v not in (None, "") or x.get("f"):
+            rows.setdefault(r, []).append((c, v))
+    out = []
+    for r, cells in rows.items():
+        if any(isinstance(v, str) and RCV_RE.match(v) for _, v in cells):
+            out.append(r)
+            if (r - 1) not in rows and (r + 1) not in rows and (r + 2) in rows:
+                out.append(r + 1)
+    return {s["name"]: sorted(out)} if out else {}
+
+
+def without_contract_value(model, inputs):
+    """The inputs with the "Revised Contract Value" rows of page 1 hidden (kept in the file). Returns a copy when
+    anything changes."""
+    want = contract_value_rows(model, inputs)
+    out = inputs
+    for sh, rows in want.items():
+        have = set(int(x) for x in ((inputs or {}).get(sh) or {}).get("_hide") or [])
+        if set(rows) <= have:
+            continue
+        if out is inputs:
+            out = {k: (dict(v) if isinstance(v, dict) else v) for k, v in (inputs or {}).items()}
+        out.setdefault(sh, {})["_hide"] = sorted(have | set(rows))
+    return out
+
+
 # ---- previous payments marked Pending (10 Nov 2026) ------------------------------------------------------------
 # A bill submitted but not paid yet: its Received on reads "Pending". Its amount stays on the line but is left out of
 # the total of previous payments - the total's SUM(E7:E22) becomes SUMIF(D7:D22,"<>Pending",E7:E22) (a single cell

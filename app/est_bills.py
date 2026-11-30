@@ -809,6 +809,7 @@ def _refresh_carry(db, b, fmt, inputs):
         new = BE.with_fee_numbers(_bill_model(fmt, new), new)   # numbered first, then the empty fee lines off (28/11/2026)
         new = _drop_blank_fees(_bill_model(fmt, new), new)
         new = _print_ready(_bill_model(fmt, new), new)
+        new = BE.without_contract_value(_bill_model(fmt, new), new)   # page 1 without "Revised Contract Value" (30/11/2026)
         if json.dumps(new, sort_keys=True) == before:
             return inputs
         model = _bill_model(fmt, new)
@@ -1547,6 +1548,7 @@ def _print_ready(model, inputs, status="Draft"):
     a bill still being made (a bill already sent prints the numbers it went out with)."""
     if (status or "Draft") in OPEN_STATUS:
         inputs = BE.with_fee_numbers(model, inputs)
+        inputs = BE.without_contract_value(model, inputs)   # also before the bill is next opened (30/11/2026)
     return BE.with_blanks(model, inputs)
 
 
@@ -1973,6 +1975,7 @@ def new_bill(payload: dict = Body(...), db: Session = Depends(get_db), user: mod
         if isinstance(inp_, dict):
             inp_.pop("_carry", None)
     inputs = mark_unpaid_pending(model, inputs)            # an earlier bill with no money in yet: Pending, carried in full
+    inputs = BE.without_contract_value(model, inputs)      # no "Revised Contract Value" row on page 1 (30/11/2026)
     inputs, values = _calc(model, inputs)
     seq = (db.query(func.max(EstBill.seq)).filter(EstBill.project_id == pid, *([EstBill.contract_id == fmt.contract_id] if fmt.contract_id else [])).scalar() or 0) + 1
     carried = {}
