@@ -559,7 +559,13 @@ def sheet_html(model, s, values, inputs=None, edit=False, area=None, mark=None, 
         x0, y0, w, hh = pos
         mime = "image/png" if im["ext"] == "png" else ("image/jpeg" if im["ext"] in ("jpg", "jpeg") else f"image/{im['ext']}")
         h.append(f'<img class="xi" src="data:{mime};base64,{im["data"]}" style="left:{x0}px;top:{y0}px;width:{w}px;height:{hh}px" alt="">')
-    if st_im is not None and stamp == "below":
+    if model.get("_company_stamp") and stamp == "below":   # the INFINIA stamp, under the sheet on screen (Sheets)
+        cw_, ch_ = company_stamp_size(model)
+        w_, h_ = int(cw_ * 4 / 3), int(ch_ * 4 / 3)
+        h.append(f'<img class="xi" src="data:image/png;base64,{model["_company_stamp"]["data"]}" style="left:{max(0, width - w_)}px;top:{height + 8}px;width:{w_}px;height:{h_}px" alt="INFINIA stamp">')
+        h[0] = h[0].replace(f"height:{height}px", f"height:{height + h_ + 12}px", 1)
+        height += h_ + 12
+    elif st_im is not None and stamp == "below":
         sz = int(STAMP_PT * 4 / 3)
         h.append(f'<img class="xi" src="data:{_mime(st_im)};base64,{st_im["data"]}" style="left:{max(0, width - sz)}px;top:{height + 8}px;width:{sz}px;height:{sz}px" alt="">')
         h[0] = h[0].replace(f"height:{height}px", f"height:{height + sz + 12}px", 1)

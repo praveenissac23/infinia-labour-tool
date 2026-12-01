@@ -1768,6 +1768,20 @@ def company_stamp(db):
     return st
 
 
+def _squareish(im):
+    """A picture about as tall as it is wide (a round stamp), from its PNG / JPEG header - no decoding."""
+    try:
+        raw = base64.b64decode(im.get("data", "")[:400] + "=" * (-len(im.get("data", "")[:400]) % 4))
+        if raw[:8] == b"\x89PNG\r\n\x1a\n":
+            w, h = int.from_bytes(raw[16:20], "big"), int.from_bytes(raw[20:24], "big")
+        else:
+            from PIL import Image
+            w, h = Image.open(io.BytesIO(base64.b64decode(im["data"]))).size
+        return w >= 100 and 0.85 <= w / max(1, h) <= 1.15
+    except Exception:
+        return False
+
+
 def _stamp_from_workbooks(db):
     """No stamp uploaded in Settings yet: the INFINIA stamp found in the bill workbooks already uploaded is kept as the
     company stamp - the round stamp in coloured ink the bills have carried, the one on the most sheets (912 / 913 /
@@ -1789,13 +1803,17 @@ def _stamp_from_workbooks(db):
                     h = hashlib.sha1(im.get("data", "").encode()).hexdigest()
                     if h in seen:
                         seen[h][0] += 1
-                    elif BE.is_stamp(dict(im)):
-                        seen[h] = [1, im["data"], f.filename]
+                        seen[h][3].add(f.project_id)
+                    elif _squareish(im):
+                        seen[h] = [1, im["data"], f.filename, {f.project_id}, BE.is_stamp(dict(im))]
             del m
             db.expire(f)
-        if not seen:
+        # the stamp: a square picture in coloured ink, or the square picture carried by the bills of more than one
+        # project (a consultant's stamp is on his own projects only; the INFINIA one is on all of them)
+        cands = [v for v in seen.values() if v[4] or len(v[3]) >= 2]
+        if not cands:
             return None
-        n, data, fname = max(seen.values(), key=lambda x: x[0])
+        n, data, fname = max(cands, key=lambda x: (len(x[3]), x[4], x[0]))[:3]
         from PIL import Image
         I = Image.open(io.BytesIO(base64.b64decode(data))).convert("RGBA")
         buf = io.BytesIO(); I.save(buf, "PNG")
@@ -2142,7 +2160,7 @@ def bill_sheet(bid: int, i: int, db: Session = Depends(get_db), user: models.Use
         if t["sheet"] == s["name"]:
             for ln in t["lines"]:
                 mark[f"{ln['r']},{t['tot_c']}"] = "tot"
-    sm = signed_model(model, _signs(b), _sig_store(db))
+    sm = stamped(db, signed_model(model, _signs(b), _sig_store(db)))    # the INFINIA stamp under the sheet too
     html, w, h = BR.sheet_html(sm, sm["sheets"][i], values, inputs, edit=b.status in ("Draft", RETURNED), mark=mark, circ=circ)
     return {"html": html, "width": w, "height": h, "name": s["name"], "css": BR.SHEET_CSS,
             "remarks": bool(BE.remarks_cols(s, model["styles"])), "clear_remarks": bool((inputs.get("_opts") or {}).get("clear_remarks")),

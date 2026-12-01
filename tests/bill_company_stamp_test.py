@@ -182,8 +182,23 @@ c.post("/store/est/ipa/format", headers=H, data={"project_id": str(p3), "role": 
 r = c.get("/store/est/ipa/stamp/company", headers=H).json()
 ck("none uploaded: the stamp in an uploaded bill (913-IPA 09) is the company stamp, said so in Settings",
    r["present"] and "913-IPA 09" in r["by"] and "taken from the uploaded bills" in r["by"], {k: r.get(k) for k in ("present", "by")})
+bb = c.get(f"/store/est/ipa/bill/{bid}", headers=H).json()
+sh0 = c.get(f"/store/est/ipa/bill/{bid}/sheet/{bb['sheets'][0]['i']}", headers=H).json()["html"]
+ck("...the Sheets tab shows it under the sheet too", 'alt="INFINIA stamp"' in sh0)
 pv = c.get(f"{U}?token={tok()}&format=preview").text
 ck("...and it is on every page of the 925 bill at once", len(re.findall(r'<img class="stp"', pv)) == len(re.findall(r'<section class="pg ', pv)) > 0)
+# a square stamp in grey ink (not "coloured"), on the bills of two projects: still found - a consultant's is on his own only
+db.query(models.Setting).filter(models.Setting.key == EB.STAMP_KEY).delete(); db.commit(); EB._STAMP_CACHE.clear()
+db.query(EB.EstBillFormat).filter(EB.EstBillFormat.project_id == p3).delete(); db.commit()
+g = Image.new("RGBA", (300, 300), (0, 0, 0, 0)); ImageDraw.Draw(g).ellipse((5, 5, 295, 295), outline=(90, 90, 90, 255), width=20)
+gp = "/tmp/claude-0/bills/grey.png"; g.save(gp)
+for code in ("914", "915"):
+    c.post("/store/est/projects", headers=H, json={"code": code, "name": "Villa " + code, "client": "Test client"})
+    pp = next(p["id"] for p in c.get("/store/est/meta", headers=H).json()["projects"] if p["code"] == code)
+    wbg = openpyxl.load_workbook(T); xg = XLImage(gp); xg.width, xg.height = 90, 90; wbg["IPA"].add_image(xg, "D12"); wbg.save(f"/tmp/claude-0/bills/g{code}.xlsx")
+    c.post("/store/est/ipa/format", headers=H, data={"project_id": str(pp), "role": "previous"}, files={"file": (f"{code}-IPA 07.xlsx", open(f"/tmp/claude-0/bills/g{code}.xlsx", "rb").read(), "application/octet-stream")})
+r = c.get("/store/est/ipa/stamp/company", headers=H).json()
+ck("a square stamp on the bills of two projects (any ink): taken as the company stamp", r["present"] and r["w"] == r["h"], {k: r.get(k) for k in ("present", "by", "w", "h")})
 c.delete("/store/est/ipa/stamp/company", headers=H)
 EB._STAMP_CACHE.clear()
 ck("removed on purpose: not taken from the workbooks again", c.get("/store/est/ipa/stamp/company", headers=H).json()["present"] is False)
