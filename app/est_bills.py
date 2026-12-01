@@ -1755,6 +1755,59 @@ def mapped_cells(model):
     return out
 
 
+def template_fees_out(db, fmt):
+    """A template uploaded before its authority payments were taken out (01/12/2026): the APP B lines go out of the
+    template. Each bill made on it gets those cells as its own first, so what it shows and prints stays exactly as it
+    is (925: IPA 1 keeps its Change Contractor Fee 520.00). Not done - and said why - when a bill has rows put in on
+    APP B (its cells are not where the template's are) or a total would move. -> list of (bill, total) kept."""
+    m = json.loads(json.dumps(_model(fmt)))
+    if "moved_fees" in m:
+        return []
+    tables = (m.get("map") or {}).get("fees", [])
+    sheets = {x["name"]: x for x in m["sheets"]}
+    cells = {}
+    for t in tables:
+        s_ = sheets.get(t["sheet"])
+        for r in range(t["head_row"] + 1, t["total_row"]):
+            for c in t["cols"].values():
+                x = (s_["cells"].get(f"{r},{c}") or {}) if c else {}
+                v = x.get("v") if "v" in x else (("=" + x["f"]) if x.get("f") else None)
+                if v not in (None, ""):
+                    cells.setdefault(t["sheet"], {})[f"{r},{c}"] = v
+    bills = db.query(EstBill).filter(EstBill.format_id == fmt.id).all()
+    for b in bills:
+        if any((_inputs(b).get(sh) or {}).get("_rows") for sh in cells):
+            raise ValueError(f"bill {b.label or b.seq} has rows put in on {', '.join(cells)} - for a person to look at")
+    t_ = m["map"].get("total_due") or {}
+    if t_ and "file_total" not in m:
+        m["file_total"] = BE.calculate(m, {}).get(t_["sheet"], {}).get(f"{t_['r']},{t_['c']}")
+    before = {b.id: (b.total_due, _inputs(b)) for b in bills}
+    found = BE.fees_out(m)
+    m["moved_fees"], m["moved_fees_add"] = [], False          # already on the bills they belong to - never added again
+    kept = []
+    for b in bills:
+        inp = before[b.id][1]
+        for sh, cs in cells.items():
+            for k, v in cs.items():
+                inp.setdefault(sh, {}).setdefault(k, v)       # the bill's own cell, as it showed it
+        b.inputs = json.dumps(inp)
+    fmt.model = json.dumps(m)
+    for c_ in (_MODEL_CACHE, _LIST_CACHE):
+        c_.pop(fmt.id, None)
+    for k_ in [k_ for k_ in _EXP_CACHE if k_[0] == fmt.id]:
+        _EXP_CACHE.pop(k_, None)
+    for b in bills:
+        inp = _inputs(b)
+        model = _bill_model(fmt, inp)
+        due = BE.calculate(model, inp)
+        td = model["map"].get("total_due") or {}
+        now = due.get(td.get("sheet"), {}).get(f"{td.get('r')},{td.get('c')}") if td else b.total_due
+        if isinstance(now, (int, float)) and isinstance(b.total_due, (int, float)) and abs(now - b.total_due) > 0.005:
+            raise ValueError(f"bill {b.label or b.seq} would move from {b.total_due:,.2f} to {now:,.2f}")
+        kept.append((b.label or str(b.seq), b.total_due))
+    return found, kept
+
+
 def redo_first_bill(db, fmt, b, user_id=None):
     """A bill format (template) that was taken for "Previous bills - Bill 1": made a template (its figures as IPA 1)
     and its first bill, still a Draft, made again as IPA 1 (01/12/2026). The people who sign and anything else typed

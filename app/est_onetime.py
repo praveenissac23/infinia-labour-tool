@@ -300,9 +300,60 @@ def template_bill1(SessionLocal, cases=None):
         db.close()
 
 
+def template_fees_strip(SessionLocal):
+    """Templates uploaded before their authority payments were taken out (01/12/2026 rule: the template holds none):
+    the APP B lines out of the template; every bill on it keeps them as its own, so nothing it shows or prints
+    moves (925: IPA 1, Awaiting approval, keeps the Change Contractor Fee 520.00 and its 107,569.00). Not done when
+    a total would move - said in the activity log for a person, tried again at the next start."""
+    key = "est_onetime_template_strip_20261201"
+    db = SessionLocal()
+    try:
+        if db.query(models.Setting).filter(models.Setting.key == key).first():
+            return
+        import est_bills as EB
+        import estimation as E
+        notes, retry = [], False
+        for (fid,) in db.query(EB.EstBillFormat.id).filter(EB.EstBillFormat.role.in_(EB.TEMPLATE_ROLES + ("template_old",))).all():
+            f = db.get(EB.EstBillFormat, fid)
+            p = db.get(E.EstProject, f.project_id)
+            code = (p.code if p else "") or f"#{f.project_id}"
+            EB._undo_skip()
+            try:
+                res = EB.template_fees_out(db, f)
+                if not res:
+                    continue
+                found, kept = res
+                line = (f"Project {code}: the authority payments taken out of the primary template {f.filename} "
+                        f"({len(found)} line(s), {sum(x['amount'] for x in found if isinstance(x.get('amount'), (int, float))):,.2f}); "
+                        + ("kept on " + ", ".join(f"bill {l} (total due {t or 0:,.2f}, not changed)" for l, t in kept) if kept else "no bill made on it yet"))
+                db.add(models.AuditLog(action="est_bill_template_fix", details=line[:2000]))
+                db.commit()
+                notes.append(line)
+            except Exception as e:
+                db.rollback()
+                for c_ in (EB._MODEL_CACHE, EB._LIST_CACHE):
+                    c_.pop(fid, None)
+                retry = True
+                notes.append(f"Project {code}: template {f.filename} NOT changed ({type(e).__name__}: {e})")
+        if retry:
+            _note(db, "Authority payments out of the templates: " + "; ".join(notes))
+            return
+        db.add(models.Setting(key=key, value="1"))
+        db.add(models.AuditLog(action="est_onetime", details=("Authority payments out of the templates: " + ("; ".join(notes) or "none to do"))[:4000]))
+        db.commit()
+        for x in notes:
+            print("Template fees: " + x)
+    except Exception as e:
+        db.rollback()
+        _note(db, f"Authority payments out of the templates NOT done (nothing changed): {type(e).__name__}: {e}")
+    finally:
+        db.close()
+
+
 def run(SessionLocal):
     raida_groups(SessionLocal)
     abaad_whole(SessionLocal)
     summary_mirror(SessionLocal)
     bill_signers(SessionLocal)
     template_bill1(SessionLocal)
+    template_fees_strip(SessionLocal)

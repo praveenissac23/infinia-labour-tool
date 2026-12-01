@@ -243,6 +243,33 @@ db.expire_all()
 ck("5 runs once", abs(db.get(EB.EstBill, bad["id"]).total_due - FILE_TOTAL) < 0.005 and
    db.query(models.AuditLog).filter(models.AuditLog.action == "est_bill_template_fix").count() == 1)
 
+# ---- a template uploaded before the rule (live 925: format 91, IPA 1 Awaiting approval, its 520 in the template) ----
+p9 = project("933")
+u9 = upload(p9, T, "")
+db.expire_all()
+f9 = db.get(EB.EstBillFormat, u9["id"]); f9.role = "template_ipa1"; db.commit()     # as made by 1d4a096
+EB._MODEL_CACHE.pop(f9.id, None); EB._LIST_CACHE.pop(f9.id, None)
+b9 = new(p9)
+db.expire_all()
+x9 = db.get(EB.EstBill, b9["id"]); i9 = EB._inputs(x9)
+for k in [k for k in i9.get("APP B", {}) if _re.match(r"^\d+,\d+$", k)]:
+    i9["APP B"].pop(k)                                         # the old IPA 1: its fee only in the template's cells
+x9.inputs = json.dumps(i9); x9.status = "Awaiting approval"; db.commit()
+b9 = c.get(f"/store/est/ipa/bill/{x9.id}", headers=H).json()
+due9 = b9["total_due"]
+ck("set-up: the old IPA 1 shows the 520 from the template", b9["fees"][0]["total"] == 520 and abs(due9 - FILE_TOTAL) < 0.005, (b9["fees"][0]["total"], due9))
+db.query(models.Setting).filter(models.Setting.key == "est_onetime_template_strip_20261201").delete(); db.commit()
+est_onetime.template_fees_strip(database.SessionLocal)
+db.expire_all()
+_m9 = EB._model(db.get(EB.EstBillFormat, f9.id))
+b9b = c.get(f"/store/est/ipa/bill/{x9.id}", headers=H).json()
+ck("the template no longer holds the authority payment (APP B total 0 when opened)", (BE.calculate(_m9, {})["APP B"].get("9,4") or 0) == 0 and _m9.get("moved_fees") == [])
+ck("...the bill Awaiting approval shows and totals exactly as before (its 520 kept as its own)",
+   abs(b9b["total_due"] - due9) < 0.005 and b9b["fees"][0]["total"] == 520 and [x["desc"]["value"] for x in b9b["fees"][0]["rows"] if x["desc"]["value"]] == ["Change Contractor Fee"]
+   and db.get(EB.EstBill, x9.id).status == "Awaiting approval", (b9b["total_due"], b9b["fees"][0]))
+ck("...written in the activity log", any("933" in (a.details or "") and "taken out of the primary template" in a.details
+                                         for a in db.query(models.AuditLog).filter(models.AuditLog.action == "est_bill_template_fix").all()))
+
 c.__exit__(None, None, None)
 print("\n" + ("ALL PASS" if not FAIL else f"{len(FAIL)} FAILED: " + "; ".join(FAIL)))
 sys.exit(1 if FAIL else 0)
