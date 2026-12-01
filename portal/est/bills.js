@@ -28,24 +28,31 @@ SECTIONS["bills.ipa"] = async el => {
       ${kpi("Certified by client", money(K.certified, false), K.pcs + " certificate" + (K.pcs === 1 ? "" : "s"))}
       ${kpi("Retention held", money(K.retention, false), K.ret_pct + "% retention")}
       ${kpi("Advance recovered", K.adv_paid ? `${money(K.adv_recovered, false)} <span class="muted small">of ${money(K.adv_paid, false)}</span>` : "-", K.adv_pct ? K.adv_pct + "% advance" : "no advance")}</div>` : "";
-  el.innerHTML = ctrRow + tools(null, { add: (formats.length ? `<button class="btn btn-primary" id="ipa-new">+ New bill${K ? " - " + esc(K.name) : ""}</button>` : "") + `<button class="btn btn-ghost" id="ipa-up">Upload bill format${K ? " - " + esc(K.name) : ""}</button>`,
+  // 01/12/2026: "Upload bill format" is a TEMPLATE only, never a bill; bills from before the app go in with
+  // "Upload previous bill" - only those are previous bills
+  const tpls = formats.filter(f => f.template), prevs = formats.filter(f => !f.template), tplNow = tpls.find(f => f.role !== "template_old");
+  el.innerHTML = ctrRow + tools(null, { add: (formats.length ? `<button class="btn btn-primary" id="ipa-new">+ New bill${K ? " - " + esc(K.name) : ""}</button>` : "") +
+      (tplNow ? "" : `<button class="btn btn-ghost" id="ipa-up">Upload bill format${K ? " - " + esc(K.name) : ""}</button>`) +
+      `<button class="btn btn-plain" id="ipa-upprev" title="A bill from before the app (e.g. the project starts here at IPA 9: upload IPA 1-8). Only these are previous bills - the next bill carries on from the latest.">Upload previous bill</button>`,
       right: K ? "" : `<button class="btn btn-plain" id="ctr-add" title="This project is under more than one agreement with the client (e.g. shell & core, MEP, swimming pool): each gets its own bills, certificates and variations.">+ Another contract</button>` }) +
     (!formats.length ? `<div class="card empty" style="text-align:left;line-height:1.6"><b>No bill format for ${K ? "the " + esc(K.name) + " contract" : "this project"} yet.</b><br>
-        Upload the last bill exactly as it was sent to the consultant (the Excel workbook with the cover, summary and the sheets with Previous % / Total %).
-        Each new bill starts from it: last month's Total % becomes Previous %, the bill number goes up by one and the date is today.
-        The workbook comes back out with the same layout, logo, stamps and formulas.</div>` :
+        <b>Upload bill format</b>: the consultant's Excel bill (cover, summary, the sheets with Previous % / Total %). It is a template only -
+        the layout, logo, formulas, BOQ lines and signatories. The first bill made on it is IPA 1, with every Previous at 0.<br>
+        Bills already sent before the app (the project starts here at IPA 9)? Add them with <b>Upload previous bill</b> - the next bill carries on from the latest.</div>` :
      bills.length ? `<div class="tw"><table class="t"><thead><tr><th>Bill</th><th>Issue date</th><th>Format</th><th class="r">Total due</th><th>Status</th><th>Last change</th><th></th></tr></thead><tbody>
       ${bills.map(b => `<tr class="rowc" data-ipa="${b.id}"><td><b>IPA ${esc(b.label || b.seq)}</b></td><td>${dt(b.issue_date)}</td><td class="small">${esc((fm(b.format_id) || {}).name || "")}</td>
         <td class="r"><b>${money(b.total_due)}</b></td><td>${st(b.status)}</td><td class="small muted">${esc(b.by)}${b.updated ? " · " + dt(b.updated) : ""}</td>
         <td class="r nowrap"><button class="btn btn-ghost btn-sm" data-ipaopen="${b.id}">Open</button>${b.status === "Draft" || ST.meta.me.admin ? ` <button class="btn btn-plain btn-sm" data-ipadel="${b.id}">Delete</button>` : ""}</td></tr>`).join("")}</tbody></table></div>` :
-     `<div class="card empty">No bills yet. Press <b>+ New bill</b> - it starts from the uploaded format.</div>`) +
-    (formats.length ? fmtCards(formats, ks, K) : "");
+     `<div class="card empty">No bills yet. Press <b>+ New bill</b> - ${nextFrom().kind === "template" ? "it is IPA 1, made on the bill format" : "it carries on from the latest previous bill"}.</div>`) +
+    (tpls.length ? tplCard(tpls, K) : "") + (prevs.length ? fmtCards(prevs, ks, K) : "");
   bindTools(el, () => SECTIONS["bills.ipa"](el));
   $$("[data-ctrpick]", el).forEach(b => b.onclick = () => { ctrSet(+b.dataset.ctrpick); SECTIONS["bills.ipa"](el); });
   const ca = $("#ctr-add", el); if (ca) ca.onclick = () => contractForm();
   const ce = $("#ctr-edit", el); if (ce) ce.onclick = () => contractForm(K);
   $$("[data-fmmove]", el).forEach(x => x.onchange = async () => { try { await PATCH(`/store/est/ipa/format/${x.dataset.fmmove}`, { contract_id: +x.value }); await reload(); toast(`Moved to ${ctrName(x.value)}`); } catch (e) { fail(e); } });
-  $("#ipa-up", el).onclick = uploadFormat;
+  const up = $("#ipa-up", el); if (up) up.onclick = () => uploadFormat();
+  $("#ipa-upprev", el).onclick = uploadPrevious;
+  $$("[data-tplrep]", el).forEach(b => b.onclick = e => { e.stopPropagation(); uploadFormat(tpls.find(f => f.id === +b.dataset.tplrep)); });
   const nb = $("#ipa-new", el); if (nb) nb.onclick = newBill;
   $$("[data-ipa]", el).forEach(r => r.onclick = e => { if (e.target.closest("[data-ipadel]")) return; openBill(+r.dataset.ipa); });
   $$("[data-ipadel]", el).forEach(x => x.onclick = async e => {
@@ -57,12 +64,24 @@ SECTIONS["bills.ipa"] = async el => {
   $$("[data-fmdel]", el).forEach(b => b.onclick = async e => {
     e.stopPropagation();
     const f = formats.find(x => x.id === +b.dataset.fmdel);
-    if (!(await confirmDelete(`Delete uploaded bill ${f ? f.no[1] || f.no[0] : ""}?`,
+    if (!(await confirmDelete(f && f.template ? "Delete the bill format?" : `Delete uploaded bill ${f ? f.no[1] || f.no[0] : ""}?`,
         `${esc(f ? f.filename : "")}${f && f.bills ? `<br><b>${f.bills} bill${f.bills === 1 ? "" : "s"} made on it go with it.</b>` : ""}`))) return;
     try { await DEL(`/store/est/ipa/format/${b.dataset.fmdel}`); toast("Deleted"); SECTIONS["bills.ipa"](el); } catch (x) { fail(x); }
   });
   $$("[data-fmview]", el).forEach(r => r.onclick = e => { if (e.target.closest("[data-fmdel],select")) return; viewFormat(+r.dataset.fmview); });
 };
+// The bill format (template) - 01/12/2026: never a bill. The one in use, and any replaced one kept only because a bill
+// was issued on it. Open to read it, Replace (Drafts and new bills take the new one), Delete (not with a bill issued on it).
+function tplCard(tpls, K) {
+  const list = tpls.slice().sort((a, b) => ((a.role === "template_old") - (b.role === "template_old")) || b.id - a.id);
+  return `<div class="card" style="margin-top:14px"><h3>Bill format (template)${K ? " - " + esc(K.name) : ""} ${tip("The consultant's bill as a template: its sheets, layout, logo, fonts, formulas, BOQ lines, contract amounts, signatories and print setup. It is never a bill - nothing on it counts as previous. Replacing it changes Draft and future bills; bills sent, approved or paid keep the format they were issued with.")}</h3>
+    <div class="tw"><table class="t"><thead><tr><th>File</th><th>Sheets</th><th>IPA 1</th><th>Uploaded</th><th></th></tr></thead><tbody>
+    ${list.map(f => `<tr class="rowc" data-fmview="${f.id}" title="Open to read"><td><b>${esc(f.filename)}</b> ${f.role === "template_old" ? `<span class="small muted">· replaced - kept for the ${f.issued} bill${f.issued === 1 ? "" : "s"} issued on it</span>` : `<span class="small" style="color:#1E7B45;font-weight:700">· in use</span>`}</td>
+      <td class="small" title="${esc(f.sheets.join(", "))}">${f.sheets.length} sheets</td><td class="small">${f.role === "template_ipa1" ? "the file's figures" : "starts empty"}</td>
+      <td class="small muted">${esc(f.by)} · ${dt(f.on)}</td>
+      <td class="r nowrap"><button class="btn btn-ghost btn-sm" data-fmview="${f.id}">Open</button>${f.role === "template_old" ? "" : ` <button class="btn btn-ghost btn-sm" data-tplrep="${f.id}">Replace</button>`}${f.issued ? "" : ` <button class="btn btn-plain btn-sm" data-fmdel="${f.id}">Delete</button>`}</td></tr>`).join("")}
+    </tbody></table></div></div>`;
+}
 // Every bill uploaded as a workbook (Previous records or Upload), in bill order - click one to read it sheet by sheet,
 // print or export it. (The latest of them is what the next bill is made from until a bill has been made here.)
 function fmtCards(formats, ks, K) {
@@ -143,6 +162,8 @@ function billsRedraw() { if (key() === "bills.ipa" && $("#sec")) SECTIONS["bills
 async function sendBillFormat(file, fields, progress, force) {
   const fd = new FormData(); fd.append("project_id", ST.pid); fd.append("name", fields.name || file.name.replace(/\.xls[xm]?$/i, ""));
   if (fields.contract_id) fd.append("contract_id", fields.contract_id);
+  if (fields.role) fd.append("role", fields.role);            // template / template_ipa1 / previous (01/12/2026)
+  if (fields.replaces) fd.append("replaces", fields.replaces);
   if (force) fd.append("force", "1");
   const PART = 700 * 1024;
   if (file.size > PART) {
@@ -177,20 +198,45 @@ function formatGaps(r) {
   return miss.length ? ` Not found in it: ${miss.join("; ")} - check the bill before sending.` : "";
 }
 
-function uploadFormat() {
+// Upload bill format (01/12/2026): a TEMPLATE only, never a bill. Asked once: are the file's figures IPA 1's?
+// old = the template it replaces (Replace on the Bill format card).
+function uploadFormat(old) {
   const p = ST.b.project, K = CTRS().find(k => IPA.list && k.id === IPA.list.contract_id);
-  modal("Upload bill format" + (K ? " - " + K.name : ""), [
-    { k: "name", label: "Name", value: [p.consultant || p.client, K ? K.name : "", "bill"].filter(Boolean).join(" - "), ph: "e.g. Consultant's IPA format", full: true },
+  let figs = old ? (old.role === "template_ipa1" ? "yes" : "no") : "";
+  modal((old ? "Replace the bill format" : "Upload bill format") + (K ? " - " + K.name : ""), [
+    { k: "name", label: "Name", value: old ? old.name : [p.consultant || p.client, K ? K.name : "", "bill"].filter(Boolean).join(" - "), ph: "e.g. Consultant's IPA format", full: true },
   ], async v => {
     const f = ($("#fm-file") || {}).files; const file = f && f[0];
     if (!file) throw new Error("Pick the Excel bill.");
-    const r = await sendBillFormat(file, { name: v.name, contract_id: IPA.list && IPA.list.contract_id }, t => { $("#m-save").textContent = t; });
+    if (!figs) throw new Error("Answer: does this file contain bill figures to use as IPA 1?");
+    const r = await sendBillFormat(file, { name: v.name, contract_id: IPA.list && IPA.list.contract_id, role: figs === "yes" ? "template_ipa1" : "template", replaces: old ? old.id : "" },
+                                   t => { $("#m-save").textContent = t; });
     if (!r) return;
     const ok = r.same === r.formulas;
     const gaps = formatGaps(r);
-    toast(`Format read: ${r.lines} lines with Previous % / Total % on ${r.sheets.join(", ")}. ${ok ? `All ${r.formulas} formulas give Excel's own figures.` : `${r.same} of ${r.formulas} formulas match Excel - check the bill before sending.`}${gaps}`, { ms: gaps || !ok ? 15000 : 7000, err: !ok || !!gaps });
+    const kept = (r.kept_old_layout || []).length ? ` Draft bill ${r.kept_old_layout.join(", ")} keeps the old layout (its cells are not where the new file has them) - delete it and make it again to use the new one.` : "";
+    toast(`Bill format ${old ? "replaced" : "kept"} (a template - never a bill). ${figs === "yes" ? "IPA 1 takes its figures." : "IPA 1 starts empty."} ${ok ? `All ${r.formulas} formulas give Excel's own figures.` : `${r.same} of ${r.formulas} formulas match Excel - check the bill before sending.`}${gaps}${kept}`,
+          { ms: gaps || !ok || kept ? 15000 : 7000, err: !ok || !!gaps || !!kept });
     billsRedraw();
-  }, { save: "Upload", bottom: `<div class="frm" style="margin-top:4px"><div class="f full"><label for="fm-file">The last bill as sent (Excel .xlsx or .xls) ${tip("The whole workbook: cover / summary and the sheets with the % of work done. It is kept on the server - every new bill is made from it, with the same layout, logo, stamps and formulas.")}</label><input type="file" id="fm-file" accept=".xlsx,.xlsm,.xls"></div></div>` });
+  }, { save: old ? "Replace" : "Upload", bottom: `<div class="frm" style="margin-top:4px"><div class="f full"><label for="fm-file">The consultant's bill (Excel .xlsx or .xls) ${tip("Used as a template only: its sheets, layout, logo, fonts, borders, column widths, formulas, BOQ lines and contract amounts, signatories and print setup. It is never recorded as a bill.")}</label><input type="file" id="fm-file" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"></div>
+      <div class="f full"><label>Does this file contain bill figures to use as IPA 1?</label><div class="seg" id="fm-figs">
+        <button type="button" data-v="yes" class="${figs === "yes" ? "on" : ""}">Yes - its figures are IPA 1</button><button type="button" data-v="no" class="${figs === "no" ? "on" : ""}">No - layout only</button></div>
+      <div class="small muted" style="margin-top:6px">Yes: its work done, authority fees and the rest go into IPA 1 as this bill's - IPA 1's total is the file's own. No: IPA 1 starts empty. Either way every Previous on IPA 1 is 0.</div></div>
+      ${old ? `<div class="small muted full">Draft bills and new bills take the new file; bills sent, approved or paid keep the one they were issued with.</div>` : ""}</div>` });
+  $$("#fm-figs button").forEach(b => b.onclick = () => { figs = b.dataset.v; $$("#fm-figs button").forEach(x => x.classList.toggle("on", x === b)); });
+}
+// Upload previous bill: a bill sent before the app (the project starts here at IPA 9 - upload IPA 1 to 8). Only
+// these are previous bills; the next bill carries on from the latest of them.
+function uploadPrevious() {
+  const K = CTRS().find(k => IPA.list && k.id === IPA.list.contract_id);
+  modal("Upload previous bill" + (K ? " - " + K.name : ""), [], async () => {
+    const f = ($("#fm-file") || {}).files; const file = f && f[0];
+    if (!file) throw new Error("Pick the Excel bill.");
+    const r = await sendBillFormat(file, { contract_id: IPA.list && IPA.list.contract_id, role: "previous" }, t => { $("#m-save").textContent = t; });
+    if (!r) return;
+    toast(`Previous bill kept: ${r.lines} lines - the next bill carries on from the latest previous bill.${formatGaps(r)}`, { ms: 8000 });
+    billsRedraw();
+  }, { save: "Upload", bottom: `<div class="frm" style="margin-top:4px"><div class="f full"><label for="fm-file">A bill sent before the app, as sent (Excel .xlsx or .xls)</label><input type="file" id="fm-file" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"></div></div>` });
 }
 
 // A new bill is made from the latest bill - the last one made here (with every line, section and page added on it),
@@ -199,7 +245,7 @@ async function newBill() {
   const nf = nextFrom();
   try {
     const r = await POST("/store/est/ipa/new", { project_id: ST.pid, contract_id: IPA.list.contract_id || null });
-    toast(`New bill started from bill ${nf.label || ""}${nf.kind === "bill" ? " (with everything added on it)" : ""}`); billsRedraw(); openBill(r.id);
+    toast(nf.kind === "template" ? `IPA 1 started on the bill format${nf.figures ? " - with the file's figures" : ""}` : `New bill started from bill ${nf.label || ""}${nf.kind === "bill" ? " (with everything added on it)" : ""}`); billsRedraw(); openBill(r.id);
   } catch (e) { fail(e); }
 }
 function nextFrom() { return ((IPA.list.next_from || {})[String(IPA.list.contract_id || 0)]) || {}; }

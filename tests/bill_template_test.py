@@ -1,0 +1,172 @@
+"""Upload bill format = a TEMPLATE, never a bill (01/12/2026, standing rule for every project and contract).
+ 1 the template is never a previous bill: not in Previous bills, no Bills made on it, nothing carried from it
+ 2 the first bill from it is IPA 1, every Previous 0; IPA 2 carries only from IPA 1
+ 3 "figures as IPA 1": the file's figures are IPA 1's own (total = the file's own total, its fee claimed in IPA 1,
+   then "claimed in earlier bills" on IPA 2 - never twice); "layout only": IPA 1 starts empty
+ 4 bills from before the app, uploaded as previous bills, are what the next bill carries on from
+ 5 the one-time fix: a template taken as "Previous bills - Bill 1" with its first bill still a Draft (925) - made a
+   template and that Draft made again as IPA 1; a bill already approved on such a workbook is left for a person
+ + Replace: Drafts move to the new template, approved bills keep theirs; a template with approved bills is not deleted
+    python3 tests/run_all.py bill_template
+"""
+import os, sys, json, subprocess, warnings
+warnings.filterwarnings("ignore")
+sys.path.insert(0, os.getcwd())
+HERE = os.path.dirname(os.path.abspath(__file__))
+os.makedirs("/tmp/claude-0/bills", exist_ok=True)
+T = "/tmp/claude-0/bills/ipa01-925.xlsx"
+subprocess.run([sys.executable, os.path.join(HERE, "make_ipa_925.py"), T], check=True, capture_output=True)
+P = "/tmp/claude-0/bills/fee-spares.xlsx"
+subprocess.run([sys.executable, os.path.join(HERE, "make_ipa_fee_spares.py"), P], check=True, capture_output=True)
+import database, models, auth
+models.Base.metadata.create_all(database.engine)
+from fastapi.testclient import TestClient
+import main as M
+import est_bills as EB, est_bills_engine as BE, est_onetime
+db = database.SessionLocal()
+if not db.query(models.User).filter_by(username="admin").first():
+    db.add(models.User(username="admin", hashed_password=auth.hash_password("changeme123"), full_name="Administrator", role="admin")); db.commit()
+c = TestClient(M.app); c.__enter__()
+FAIL = []
+
+
+def ck(n, ok, x=""):
+    print(("PASS " if ok else "FAIL ") + n + ("" if ok else f"  -> {str(x)[:600]}"))
+    if not ok:
+        FAIL.append(n)
+
+
+H = {"Authorization": "Bearer " + c.post("/auth/login", data={"username": "admin", "password": "changeme123"}).json()["access_token"]}
+
+
+def project(code):
+    c.post("/store/est/projects", headers=H, json={"code": code, "name": f"Villa {code}", "client": "Test client"})
+    return next(p["id"] for p in c.get("/store/est/meta", headers=H).json()["projects"] if p.get("code") == code)
+
+
+def upload(pid, path, role, replaces=""):
+    r = c.post("/store/est/ipa/format", headers=H, data={"project_id": str(pid), "role": role, "replaces": str(replaces)},
+               files={"file": (os.path.basename(path), open(path, "rb").read(), "application/octet-stream")})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def new(pid):
+    r = c.post("/store/est/ipa/new", headers=H, json={"project_id": pid})
+    assert r.status_code == 200, r.text
+    return c.get(f"/store/est/ipa/bill/{r.json()['id']}", headers=H).json()
+
+
+def own_total(path):
+    m = BE.read_format(open(path, "rb").read(), "x.xlsx")
+    m = m[0] if isinstance(m, tuple) else m
+    t = m["map"]["total_due"]
+    return BE.calculate(m, {})[t["sheet"]][f"{t['r']},{t['c']}"]
+
+
+lines = lambda b: [l for t in b["progress"] for l in t["lines"]]
+pays = lambda b: [(x["desc"]["value"], x["amount"]["value"]) for x in b["payments"][0]["rows"] if x["desc"]["value"] not in (None, "") or x["amount"]["value"] not in (None, "")]
+FILE_TOTAL = own_total(T)
+
+# ---- 1-3: a template with its figures as IPA 1 ------------------------------------------------------------------
+p1 = project("925")
+up = upload(p1, T, "template_ipa1")
+lst = c.get(f"/store/est/ipa/list?project_id={p1}", headers=H).json()
+f1 = lst["formats"][0]
+ck("1 the upload is the bill format (template), not a previous bill", f1["template"] and f1["role"] == "template_ipa1" and f1["no"] is not None)
+ck("2 the next bill is IPA 1 from the template", lst["next_from"]["0"]["kind"] == "template" and lst["next_from"]["0"]["label"] == "1", lst["next_from"])
+b1 = new(p1)
+ck("2 IPA 1: bill no. 1", str(b1["label"]) == "1", b1["label"])
+ck("2 IPA 1: every Previous % is 0", all((l["prev"] or 0) == 0 for l in lines(b1)), [(l["r"], l["prev"]) for l in lines(b1)])
+ck("2 IPA 1: no previous payments (Less Previous Progressive Payments 0)", pays(b1) == [], pays(b1))
+fe = b1["fees"][0]
+ck("3 IPA 1: the template's fee is THIS bill's line, nothing claimed in earlier bills",
+   [x["desc"]["value"] for x in fe["rows"] if not x["head"]] == ["Change Contractor Fee"] and fe["total"] == 520 and not fe["earlier"], (fe["rows"], fe["earlier"]))
+ck("3 IPA 1: work done this month = the file's work done (This month = Total)", all(abs((l["total"] or 0) - (l["prev"] or 0) - (l["total"] or 0)) < 1e-9 for l in lines(b1)) and any((l["total"] or 0) > 0 for l in lines(b1)))
+ck(f"3 IPA 1 total due = the file's own total ({FILE_TOTAL:,.2f})", abs(b1["total_due"] - FILE_TOTAL) < 0.005, (b1["total_due"], FILE_TOTAL))
+lst = c.get(f"/store/est/ipa/list?project_id={p1}", headers=H).json()
+ck("1 the template still is not a previous bill once IPA 1 is made on it (the next bill carries from IPA 1)",
+   lst["next_from"]["0"]["kind"] == "bill" and lst["next_from"]["0"]["id"] == b1["id"])
+b2 = new(p1)
+fe2 = b2["fees"][0]
+ck("2 IPA 2: bill no. 2, Previous % = IPA 1's Total %", str(b2["label"]) == "2" and all(abs((l2["prev"] or 0) - (l1["total"] or 0)) < 1e-9 for l1, l2 in zip(lines(b1), lines(b2))))
+typed2 = [x for x in fe2["rows"] if not x["head"] and not x["carry"] and x["desc"]["value"]]
+ck("3 IPA 2: the fee claimed in IPA 1 shows as claimed in earlier bills and is not typed again on IPA 2",
+   any(e.get("desc") == "Change Contractor Fee" for e in fe2["earlier"]) and not typed2, (fe2["earlier"], typed2))
+ck("...while IPA 1 is not paid it is carried as Pending (the rule of 10/11/2026), and only that",
+   [(x["desc"]["value"], x["amount"]["value"]) for x in fe2["rows"] if x["carry"]] == [("Carried from Payment Application No 1 (Pending)", 520.0)] and fe2["total"] == 520,
+   [(x["desc"]["value"], x["amount"]["value"]) for x in fe2["rows"]])
+ck("2 IPA 2: previous payments has IPA 1 only", [d for d, a in pays(b2)] == ["Payment Application No 1"], pays(b2))
+
+# ---- 3: layout only ----------------------------------------------------------------------------------------------
+p2 = project("926")
+upload(p2, T, "template")
+b = new(p2)
+ck("3 layout only: IPA 1 with nothing done, no fee, no previous payments",
+   str(b["label"]) == "1" and all((l["prev"] or 0) == 0 and (l["total"] or 0) == 0 for l in lines(b)) and b["fees"][0]["total"] == 0
+   and not any(x["desc"]["value"] for x in b["fees"][0]["rows"]) and not b["fees"][0]["earlier"] and pays(b) == [],
+   ([(l["prev"], l["total"]) for l in lines(b)], b["fees"][0]))
+ck("3 layout only: one empty fee line ready to type", len(b["fees"][0]["rows"]) == 1)
+
+# ---- 4: bills from before the app, plus a template ---------------------------------------------------------------
+p3 = project("927")
+upload(p3, T, "template")
+upload(p3, P, "previous")                                  # Interim Bill 10, uploaded as a previous bill
+lst = c.get(f"/store/est/ipa/list?project_id={p3}", headers=H).json()
+ck("4 the uploaded previous bill is a previous bill; the next bill carries on from it (not IPA 1)",
+   lst["next_from"]["0"]["kind"] == "format" and lst["next_from"]["0"]["label"] == "10", lst["next_from"])
+b = new(p3)
+ck("4 ...the next bill is IPA 11, its Previous % from bill 10", str(b["label"]) == "11" and any((l["prev"] or 0) > 0 for l in lines(b)), (b["label"], [l["prev"] for l in lines(b)]))
+
+# ---- Replace / Delete ------------------------------------------------------------------------------------------
+t_old = next(f for f in c.get(f"/store/est/ipa/list?project_id={p1}", headers=H).json()["formats"] if f["template"])
+db.expire_all()
+x = db.get(EB.EstBill, b1["id"]); x.status = "Approved"; db.commit()       # IPA 1 approved, IPA 2 still a Draft
+r = c.delete(f"/store/est/ipa/format/{t_old['id']}", headers=H)
+ck("a template with an approved bill on it cannot be deleted", r.status_code == 400 and "Replace" in r.json()["detail"], r.text)
+up2 = upload(p1, T, "template_ipa1", replaces=t_old["id"])
+db.expire_all()
+ck("Replace: the approved IPA 1 keeps the format it was issued with; the Draft IPA 2 moves to the new template",
+   db.get(EB.EstBill, b1["id"]).format_id == t_old["id"] and db.get(EB.EstBill, b2["id"]).format_id == up2["id"] and up2["kept_old_layout"] == [])
+lst = c.get(f"/store/est/ipa/list?project_id={p1}", headers=H).json()
+ck("Replace: the old template is kept only for the bill issued on it, and is no longer in use",
+   {f["id"]: f["role"] for f in lst["formats"]} == {t_old["id"]: "template_old", up2["id"]: "template_ipa1"}, [(f["id"], f["role"]) for f in lst["formats"]])
+
+# ---- 5: the one-time fix ---------------------------------------------------------------------------------------
+p4 = project("928")
+upload(p4, T, "")                                          # as before 01/12/2026: taken as "Previous bills - Bill 1"
+bad = new(p4)
+ck("5 set-up: before the fix the template was taken as Bill 1 (its fee claimed earlier, its total not the file's)",
+   bad["fees"][0]["earlier"] and abs(bad["total_due"] - FILE_TOTAL) > 1, (bad["label"], bad["total_due"]))
+db.expire_all()
+xb = db.get(EB.EstBill, bad["id"]); sig = EB._inputs(xb)
+p5 = project("929")
+upload(p5, T, "")
+appr = new(p5)
+db.expire_all(); ya = db.get(EB.EstBill, appr["id"]); ya.status = "Approved"; db.commit()
+due_appr = ya.total_due
+db.query(models.Setting).filter(models.Setting.key == "est_onetime_template_bill1_20261201").delete()   # it ran at start, before these
+db.query(models.AuditLog).filter(models.AuditLog.action == "est_onetime").delete(); db.commit()
+est_onetime.template_bill1(database.SessionLocal)
+db.expire_all()
+fixed = c.get(f"/store/est/ipa/bill/{bad['id']}", headers=H).json()
+ck("5 928: the Draft is IPA 1 now - total due the file's own, the fee claimed in it, nothing earlier, no previous payments",
+   str(fixed["label"]) == "1" and abs(fixed["total_due"] - FILE_TOTAL) < 0.005 and fixed["fees"][0]["total"] == 520 and not fixed["fees"][0]["earlier"]
+   and pays(fixed) == [] and all((l["prev"] or 0) == 0 for l in lines(fixed)), (fixed["label"], fixed["total_due"], fixed["fees"][0]["earlier"], pays(fixed)))
+f4 = next(f for f in c.get(f"/store/est/ipa/list?project_id={p4}", headers=H).json()["formats"])
+ck("5 928: the upload is the template now (figures as IPA 1)", f4["role"] == "template_ipa1" and f4["template"])
+ck("5 928: the people who sign were kept", all(EB._inputs(db.get(EB.EstBill, bad["id"])).get(sh, {}).get(k) == v
+                                              for sh, cs in sig.items() if isinstance(cs, dict) and sh == "IPA" for k, v in cs.items() if k in ("27,2", "28,2")))
+logs = [a.details for a in db.query(models.AuditLog).filter(models.AuditLog.action.in_(("est_bill_template_fix", "est_onetime"))).all()]
+ck("5 activity log: the fix for 928, and 929 listed for a person (approved, not changed)",
+   any("928" in x and "IPA 1" in x for x in logs) and any("929" in x and "look at" in x for x in logs), logs)
+ck("5 929 (approved): not changed", abs(db.get(EB.EstBill, appr["id"]).total_due - due_appr) < 0.005 and db.get(EB.EstBill, appr["id"]).status == "Approved")
+ck("5 the bill as it was is kept to put back", db.query(models.Setting).filter(models.Setting.key == f"est_template_bill1_backup_{bad['id']}").first() is not None)
+est_onetime.template_bill1(database.SessionLocal)
+db.expire_all()
+ck("5 runs once", abs(db.get(EB.EstBill, bad["id"]).total_due - FILE_TOTAL) < 0.005 and
+   db.query(models.AuditLog).filter(models.AuditLog.action == "est_bill_template_fix").count() == 1)
+
+c.__exit__(None, None, None)
+print("\n" + ("ALL PASS" if not FAIL else f"{len(FAIL)} FAILED: " + "; ".join(FAIL)))
+sys.exit(1 if FAIL else 0)

@@ -163,11 +163,11 @@ function prevCpcForm(x) {
     if (!d.seq) delete d.seq;
     await POST("/store/est/clientpcs", d);
     // the bill is saved: a problem keeping its workbook as the format is said, never a reason to save the bill twice
-    if (xl && $("#pv-fmt") && $("#pv-fmt").checked) { try { await prevAsFormat(x.file, d.contract_id); } catch (e) { toast("Bill saved. The workbook was not kept as the bill format: " + e.message, { err: true, ms: 9000 }); } }
+    if (xl && $("#pv-fmt") && $("#pv-fmt").checked) { try { await prevAsFormat(x.file, d.contract_id); } catch (e) { toast("Bill saved. The workbook was not kept as a previous bill: " + e.message, { err: true, ms: 9000 }); } }
     await reload(); toast(`Bill ${v.seq || ""} saved`);
   }, { wide: true, save: "Save bill",
        top: `${dup ? `<div class="warn">Bill ${esc(String(f.seq))} is already in the app - saving adds it again. Skip it if it is the same bill.</div>` : ""}${prevChecks(x.read)}`,
-       bottom: xl ? `<label class="chk" style="margin-top:8px"><input type="checkbox" id="pv-fmt" ${prevLatest(x, "clientpc") ? "checked" : ""}> Also use this workbook as the bill format - the next bill (in Bills) is made from it, line by line ${tip("Tick it for the LAST bill: the whole workbook is kept on the server and next month's bill starts from it, with every % line, the layout, logo and formulas.")}</label>` : "" });
+       bottom: xl ? `<label class="chk" style="margin-top:8px"><input type="checkbox" id="pv-fmt" ${prevLatest(x, "clientpc") ? "checked" : ""}> Also keep this workbook as a previous bill in Bills - the next bill carries on from the latest one, line by line ${tip("Tick it for the bills sent before the app: the whole workbook is kept and the next bill carries on from the latest of them (its Total % becomes Previous %). The bill format (template) is uploaded on the Bills tab and is never a previous bill.")}</label>` : "" });
   confirmView(x.read, x.file, PREV_CPC_MAP);
   prevWatch(x);
 }
@@ -183,10 +183,10 @@ function prevLatest(x, kind) {           // the highest bill no. among the files
   return all.every(y => n(y) <= n(x) || !y.read);
 }
 async function prevAsFormat(file, contractId) {
-  const r = await sendBillFormat(file, { contract_id: contractId });
+  const r = await sendBillFormat(file, { contract_id: contractId, role: "previous" });   // a bill from before the app, not the template
   if (!r) { toast("Not kept as the bill format - the bill itself is saved", { ms: 5000 }); return; }
   const gaps = formatGaps(r);
-  toast(`Bill format kept: ${r.lines} lines - the next bill starts from it (Bills tab).${gaps}`, { ms: gaps ? 15000 : 5000, err: !!gaps });
+  toast(`Kept as a previous bill: ${r.lines} lines - the next bill carries on from the latest previous bill (Bills tab).${gaps}`, { ms: gaps ? 15000 : 5000, err: !!gaps });
 }
 
 // ---- a subcontractor payment certificate ----------------------------------------------------------------------

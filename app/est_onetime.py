@@ -232,8 +232,72 @@ def summary_mirror(SessionLocal):
         db.close()
 
 
+def template_bill1(SessionLocal):
+    """Bill formats that were taken as "Previous bills - Bill 1" (01/12/2026: "Upload bill format is a TEMPLATE ONLY.
+    It is never a bill"). An uploaded workbook with bill no. 1, the only bill of its project / contract uploaded, with
+    one bill made on it that is still a Draft: made a template (its figures as IPA 1) and that bill made again as
+    IPA 1 - every Previous 0, the workbook's own total (925: Change Contractor Fee 520.00 claimed in IPA 1, total due
+    107,569.00). A bill sent, approved or paid on such a workbook is not touched - listed in the log for a person to
+    look at. Each fix is in the activity log, with the bill as it was kept to put back."""
+    key = "est_onetime_template_bill1_20261201"
+    db = SessionLocal()
+    try:
+        if db.query(models.Setting).filter(models.Setting.key == key).first():
+            return
+        import est_bills as EB
+        import estimation as E
+        from sqlalchemy import or_
+        notes, review = [], []
+        # only uploads with a bill made on them are looked at (each workbook read one at a time, never all at once)
+        ids = [i for (i,) in db.query(EB.EstBill.format_id).distinct().all()]
+        for fid in ids:
+            f = db.get(EB.EstBillFormat, fid)
+            if not f or (f.role or "") not in ("", "previous"):
+                continue
+            others = db.query(EB.EstBillFormat.id).filter(EB.EstBillFormat.project_id == f.project_id, EB.EstBillFormat.id != f.id,
+                                                          or_(EB.EstBillFormat.role.is_(None), ~EB.EstBillFormat.role.like("template%")))
+            if f.contract_id:
+                others = others.filter(EB.EstBillFormat.contract_id == f.contract_id)
+            if others.count():
+                continue                              # bills from before the app were uploaded: it is one of them
+            if EB._format_no(f)[0] != 1:
+                continue
+            bills = db.query(EB.EstBill).filter(EB.EstBill.format_id == f.id).order_by(EB.EstBill.seq).all()
+            p = db.get(E.EstProject, f.project_id)
+            code = (p.code if p else "") or f"#{f.project_id}"
+            if any(b.status not in EB.OPEN_STATUS for b in bills) or len(bills) != 1:
+                review.append(f"{code} {f.filename}: bills " + ", ".join(f"{b.label or b.seq} ({b.status})" for b in bills))
+                continue
+            b = bills[0]
+            EB._undo_skip()
+            try:
+                was, now, old = EB.redo_first_bill(db, f, b)
+            except Exception as e:
+                db.rollback()
+                review.append(f"{code} bill {b.label}: left as it was ({type(e).__name__}: {e})")
+                continue
+            db.add(models.Setting(key=f"est_template_bill1_backup_{b.id}", value=json.dumps({"inputs": old, "total_due": was, "format_role": ""})))
+            line = (f"Project {code}: {f.filename} is the bill format (template), not a previous bill; its Draft bill made again as IPA 1 "
+                    f"from it - total due {was or 0:,.2f} -> {now or 0:,.2f}")
+            db.add(models.AuditLog(action="est_bill_template_fix", details=line[:2000]))
+            db.commit()
+            notes.append(line)
+        db.add(models.Setting(key=key, value="1"))
+        db.add(models.AuditLog(action="est_onetime", details=("Bill formats taken as previous bills: " + ("; ".join(notes) or "none to fix")
+                                                              + (" | for a person to look at (not changed): " + "; ".join(review) if review else ""))[:4000]))
+        db.commit()
+        for x in notes + review:
+            print("Template / IPA 1: " + x)
+    except Exception as e:
+        db.rollback()
+        _note(db, f"Bill formats taken as previous bills NOT fixed (nothing changed): {type(e).__name__}: {e}")
+    finally:
+        db.close()
+
+
 def run(SessionLocal):
     raida_groups(SessionLocal)
     abaad_whole(SessionLocal)
     summary_mirror(SessionLocal)
     bill_signers(SessionLocal)
+    template_bill1(SessionLocal)

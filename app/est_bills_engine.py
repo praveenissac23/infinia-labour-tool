@@ -2073,6 +2073,92 @@ def date_input(model, t):
     return _serial(t)
 
 
+def bill_no_first(v):
+    """The first bill's no., written as the format writes it: 9 -> 1, 'IPA 08' -> 'IPA 01', '7-R2' -> '1'."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return 1.0
+    s = strip_rev(general(v)) if v not in (None, "") else ""
+    m = bill_num_match(s)
+    if not m:
+        return 1.0
+    n = m.group(0)
+    return s[:m.start()] + "1".zfill(len(n)) + s[m.end():]
+
+
+def first_bill(model, figures, today=None):
+    """IPA 1 from a bill format (template), 01/12/2026. The uploaded workbook is a template, never a bill: nothing
+    in it counts as previous. Every Previous is 0 (Previous %, previous payments, fees claimed in earlier bills).
+    figures=True: the workbook's own figures are THIS bill's - work done to date becomes this month's, its authority
+    fees are this bill's lines, and the consultant's formulas give the rest (the total is the workbook's own).
+    figures=False: the layout only - nothing done yet, no fees."""
+    values = calculate(model, {})
+    inputs = {}
+    mp = model["map"]
+    sheets = {x["name"]: x for x in model["sheets"]}
+
+    def put(sh, r, c, v):
+        inputs.setdefault(sh, {})[f"{r},{c}"] = v
+
+    def cellv(sh, r, c):
+        k = f"{r},{c}"
+        if k in inputs.get(sh, {}):
+            return inputs[sh][k]
+        x = sheets[sh]["cells"].get(k)
+        return None if not x else (x.get("v") if "v" in x else ("=" + x["f"] if "f" in x else None))
+
+    for t in mp["progress"]:
+        sh = t["sheet"]
+        vals = values.get(sh, {})
+        for ln in t["lines"]:
+            r = ln["r"]
+            tot = vals.get(f"{r},{t['tot_c']}")
+            tot = float(tot) if figures and isinstance(tot, (int, float)) else 0.0
+            if ln.get("typed_prev"):
+                put(sh, r, t["prev_c"], 0.0)
+            if ln.get("typed_total"):
+                put(sh, r, t["tot_c"], tot)
+            elif ln.get("how") == "cur" and t.get("cur_c"):
+                put(sh, r, t["cur_c"], tot)                 # Total = Previous (0) + Current
+    if mp.get("bill_no"):
+        b = mp["bill_no"]
+        put(b["sheet"], b["r"], b["c"], bill_no_first(values.get(b["sheet"], {}).get(f"{b['r']},{b['c']}")))
+    if mp.get("issue_date"):
+        d = mp["issue_date"]
+        put(d["sheet"], d["r"], d["c"], date_input(model, today or _dt.date.today()))
+    # no previous payments on the first bill: every line of the table emptied (its own Sl No too)
+    for p in mp.get("payments", []):
+        sh = p["sheet"]
+        cs = sorted(set(c for c in p["cols"].values() if c) | ({1} if isinstance(cellv(sh, p["head_row"] + 1, 1), (int, float)) else set()))
+        for r in range(p["head_row"] + 1, p["total_row"]):
+            for c in cs:
+                if cellv(sh, r, c) not in (None, ""):
+                    put(sh, r, c, "")
+    # authority fees: nothing claimed in earlier bills. Lines hidden in the workbook (earlier bills') are emptied;
+    # the shown lines are this bill's (figures) or emptied and put away, one empty line left to type in (layout only)
+    for t in mp.get("fees", []):
+        sh = t["sheet"]
+        s = sheets[sh]
+        hid = set(s.get("hidden_rows") or [])
+        cols = [c for c in t["cols"].values() if c]
+        keep_slot = None
+        for r in range(t["head_row"] + 1, t["total_row"]):
+            filled = any(cellv(sh, r, c) not in (None, "") for c in cols)
+            if r in hid:
+                if filled:
+                    for c in cols:
+                        put(sh, r, c, "")
+                continue
+            if not figures:
+                if filled:
+                    for c in cols:
+                        put(sh, r, c, "")
+                if keep_slot is None:
+                    keep_slot = r
+                else:
+                    inputs.setdefault(sh, {}).setdefault("_hide", []).append(r)
+    return inputs
+
+
 def roll_over(model, prev_inputs, prev_values, today=None):
     """The next month's typed cells from last month's: Previous % = last Total %, Total % stays (to be changed),
     the bill no. moves on, the issue date is today, last bill goes on the previous payments as a line to complete.

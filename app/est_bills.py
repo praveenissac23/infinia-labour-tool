@@ -40,6 +40,10 @@ class EstBillFormat(Base):
     data = deferred(Column(LargeBinary))           # the workbook as uploaded (the bill comes out as this file)
     model = deferred(Column(Text, default=""))     # read once: cells, formulas, look, where the month's figures go
     checked = Column(Text, default="")             # how many formulas give Excel's own figures
+    # what the upload is (01/12/2026): "template" (Upload bill format - layout and formulas only, never a bill),
+    # "template_ipa1" (a template whose figures are IPA 1's own), "template_old" (replaced; bills issued on it keep
+    # it), "previous" or "" (a bill from before the app, uploaded as such - the next bill carries on from it)
+    role = Column(String, default="")
     created_by = Column(Integer, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
@@ -112,7 +116,8 @@ def create_tables(engine):
     from sqlalchemy import inspect, text
     for t in (EstBillFormat, EstBill, EstSignature, EstBillHist, EstBillFile):
         t.__table__.create(bind=engine, checkfirst=True)
-    for tb, col, typ in (("est_bills", "signs", "TEXT"), ("est_bills", "contract_id", "INTEGER"), ("est_bill_formats", "contract_id", "INTEGER"), ("est_signatures", "user_id", "INTEGER"), ("est_bills", "returns", "TEXT")):
+    for tb, col, typ in (("est_bills", "signs", "TEXT"), ("est_bills", "contract_id", "INTEGER"), ("est_bill_formats", "contract_id", "INTEGER"), ("est_signatures", "user_id", "INTEGER"), ("est_bills", "returns", "TEXT"),
+                         ("est_bill_formats", "role", "VARCHAR")):
         try:                                       # columns added after the tables were made
             have = {c["name"] for c in inspect(engine).get_columns(tb)}
             if col not in have:
@@ -1628,20 +1633,24 @@ def list_bills(project_id: int, db: Session = Depends(get_db), user: models.User
                       "sheets": [s["name"] for s in m.get("sheets", []) if s["visible"]],
                       "lines": sum(len(t["lines"]) for t in mp.get("progress", [])), "bill_no": bool(mp.get("bill_no")),
                       "issue_date": bool(mp.get("issue_date")), "total_due": bool(mp.get("total_due")),
-                      "bills": sum(1 for b in bills if b.format_id == f.id)})
-    # The format of a contract = the uploaded workbook with the highest bill no.; the others are previous bills
+                      "bills": sum(1 for b in bills if b.format_id == f.id), "role": f.role or "previous",
+                      "template": is_template(f), "issued": sum(1 for b in bills if b.format_id == f.id and b.status not in OPEN_STATUS)})
+    # The latest bill from before the app = the uploaded bill with the highest bill no.; templates are never bills
     cur = {}
     for x in out_f:
+        if x["template"]:
+            continue
         k = x["contract_id"] or 0
         if k not in cur or (x["no"][0], x["id"]) > (cur[k]["no"][0], cur[k]["id"]):
             cur[k] = x
     for x in out_f:
         x["current"] = cur.get(x["contract_id"] or 0) is x
     nxt = {}
-    for k in cur:
+    for k in set(cur) | {x["contract_id"] or 0 for x in out_f if x["template"]}:
         f_, last = next_source(db, project_id, k or None)
         nxt[str(k)] = ({"kind": "bill", "id": last.id, "label": last.label or str(last.seq), "status": last.status} if last else
-                       {"kind": "format", "id": f_.id if f_ else None, "label": (cur[k]["no"][1] or str(cur[k]["no"][0])) if f_ else ""})
+                       {"kind": "template", "id": f_.id, "label": "1", "figures": f_.role == "template_ipa1"} if is_template(f_) else
+                       {"kind": "format", "id": f_.id if f_ else None, "label": (cur[k]["no"][1] or str(cur[k]["no"][0])) if f_ and k in cur else ""})
     return {"formats": out_f, "statuses": STATUSES, "next_from": nxt,
             "bills": [{"id": b.id, "seq": b.seq, "label": b.label, "issue_date": b.issue_date.isoformat() if b.issue_date else "",
                        "status": b.status, "total_due": round(b.total_due or 0, 2), "work_done": round(b.work_done or 0, 2), "format_id": b.format_id,
@@ -1682,9 +1691,102 @@ def _bill_num(label):
     return int(m_.group(0)) if m_ else 0
 
 
+TEMPLATE_ROLES = ("template", "template_ipa1")
+
+
+def is_template(f):
+    """An upload made with "Upload bill format": a template, never a bill (01/12/2026)."""
+    return bool(f) and (f.role or "").startswith("template")
+
+
+def _current_template(db, pid, cid=None):
+    """The bill format (template) in use for a project / contract: the newest one."""
+    q = db.query(EstBillFormat).filter(EstBillFormat.project_id == pid, EstBillFormat.role.in_(TEMPLATE_ROLES))
+    if cid:
+        q = q.filter(EstBillFormat.contract_id == int(cid))
+    return q.order_by(EstBillFormat.id.desc()).first()
+
+
+def same_layout(a, b):
+    """Two workbooks a bill's typed cells fit both of: the same sheets, and the month's figures, bill no., date,
+    previous payments and fees in the same cells. Only then can a bill move to the other (a replaced template)."""
+    try:
+        ma, mb = a["map"], b["map"]
+        if [x["name"] for x in a["sheets"]] != [x["name"] for x in b["sheets"]]:
+            return False
+        prog = lambda m: [(t["sheet"], t["prev_c"], t.get("cur_c"), t["tot_c"], [l["r"] for l in t["lines"]]) for t in m.get("progress", [])]
+        tab = lambda m, k: [(t["sheet"], t["head_row"], t["total_row"], sorted((t.get("cols") or {}).items())) for t in m.get(k, [])]
+        one = lambda m, k: (m.get(k) or {}) and (m[k]["sheet"], m[k]["r"], m[k]["c"])
+        return (prog(ma) == prog(mb) and tab(ma, "payments") == tab(mb, "payments") and tab(ma, "fees") == tab(mb, "fees")
+                and one(ma, "bill_no") == one(mb, "bill_no") and one(ma, "issue_date") == one(mb, "issue_date"))
+    except (KeyError, TypeError):
+        return False
+
+
+def mapped_cells(model):
+    """{sheet: set of (r, c)} - the cells a bill fills from its month's figures (work done, the bill no. and date,
+    previous payments, authority fees). What is typed elsewhere (the people who sign, notes) is the office's own."""
+    out = {}
+    mp = model["map"]
+    for t in mp.get("progress", []):
+        for ln in t["lines"]:
+            for c in (t["prev_c"], t.get("cur_c"), t["tot_c"]):
+                if c:
+                    out.setdefault(t["sheet"], set()).add((ln["r"], c))
+    for k in ("bill_no", "issue_date"):
+        if mp.get(k):
+            out.setdefault(mp[k]["sheet"], set()).add((mp[k]["r"], mp[k]["c"]))
+    for k in ("payments", "fees"):
+        for t in mp.get(k, []):
+            s = next((x for x in model["sheets"] if x["name"] == t["sheet"]), None)
+            for r in range(t["head_row"], t["total_row"] + 1):
+                for c in range(1, int((s or {}).get("maxc") or 12) + 1):
+                    out.setdefault(t["sheet"], set()).add((r, c))
+    return out
+
+
+def redo_first_bill(db, fmt, b, user_id=None):
+    """A bill format (template) that was taken for "Previous bills - Bill 1": made a template (its figures as IPA 1)
+    and its first bill, still a Draft, made again as IPA 1 (01/12/2026). The people who sign and anything else typed
+    outside the month's figures are kept. IPA 1's total must come out as the workbook's own total due, or nothing
+    changes. -> (old total, new total)."""
+    if b.status not in OPEN_STATUS:
+        raise ValueError(f"bill {b.label} is {b.status} - not changed")
+    old = _inputs(b)
+    model = _model(fmt)
+    keep = mapped_cells(model)
+    issue = b.issue_date or E.today()
+    new = BE.first_bill(model, True, issue)
+    for sh, cells in old.items():
+        if not isinstance(cells, dict) or cells.get("_rows"):
+            continue                                  # rows put in on the old bill: its cells are not where the template's are
+        for k, v in cells.items():
+            if k.startswith("_"):
+                continue
+            r, c = (int(x) for x in k.split(","))
+            if (r, c) not in keep.get(sh, set()) and k not in new.get(sh, {}):
+                new.setdefault(sh, {})[k] = v
+    model = _bill_model(fmt, new)
+    new = BE.without_contract_value(model, new)
+    new, values = _calc(model, new)
+    want = (model["map"].get("total_due") or {})
+    own = BE.calculate(_model(fmt), {}).get(want.get("sheet"), {}).get(f"{want.get('r')},{want.get('c')}") if want else None
+    b_due0 = b.total_due
+    b.inputs = json.dumps(new)
+    if user_id:
+        b.updated_by = user_id
+    _save_totals(b, model, values)
+    if isinstance(own, (int, float)) and abs((b.total_due or 0) - own) > 0.005:
+        raise ValueError(f"IPA 1 would total {b.total_due:,.2f}, the workbook {own:,.2f}")
+    fmt.role = "template_ipa1"
+    return b_due0, b.total_due, old
+
+
 def next_source(db, pid, cid=None):
-    """What the next bill is made from: the latest bill - the last bill made in the app (with every line, section
-    and page added on it), or an uploaded workbook only when its bill no. is higher. -> (format, last bill or None)."""
+    """What the next bill is made from -> (format, last bill or None). The last bill made in the app (with every
+    line, section and page added on it) - or a bill from before the app uploaded with a higher bill no. With no
+    bill at all: the latest bill from before the app, else the bill format (template) - then the new bill is IPA 1.
+    The template is never a previous bill (01/12/2026)."""
     fmt = _current_format(db, pid, cid)
     q = db.query(EstBill).filter(EstBill.project_id == pid)
     if cid:
@@ -1696,7 +1798,7 @@ def next_source(db, pid, cid=None):
             fno = _format_no(fmt)          # the same reading as the current format's - not just its file name
         if fmt is None or _bill_num(last.label or last.seq) >= (fno or [0])[0] or fmt.id == last.format_id:
             return db.get(EstBillFormat, last.format_id), last
-    return fmt, None
+    return (fmt or _current_template(db, pid, cid)), None
 
 
 def _format_no(f):
@@ -1711,8 +1813,9 @@ def _format_no(f):
 
 
 def _current_format(db, pid, cid=None):
-    """The format a new bill is made from: the workbook with the highest bill no. (not the one uploaded last)."""
-    q = db.query(EstBillFormat).filter(EstBillFormat.project_id == pid)
+    """The latest bill from before the app: the uploaded bill with the highest bill no. (not the one uploaded last).
+    A bill format (template) is never one."""
+    q = db.query(EstBillFormat).filter(EstBillFormat.project_id == pid, ~EstBillFormat.role.like("template%") | EstBillFormat.role.is_(None))
     if cid:
         q = q.filter(EstBillFormat.contract_id == int(cid))
     best = None
@@ -1871,8 +1974,19 @@ def xls_check(user: models.User = E.VIEW):
 @router.post("/store/est/ipa/format")
 async def upload_format(project_id: int = Form(...), name: str = Form(""), file: UploadFile = File(None), contract_id: str = Form(""),
                         upload_id: str = Form(""), parts: int = Form(0), filename: str = Form(""), force: str = Form(""),
+                        role: str = Form(""), replaces: str = Form(""),
                         db: Session = Depends(get_db), user: models.User = E.VIEW):
+    """A workbook uploaded. role (01/12/2026): "template" / "template_ipa1" = Upload bill format - a template, never a
+    bill ("template_ipa1": its figures are IPA 1's); "previous" (or none) = a bill from before the app. replaces = the
+    template it takes the place of."""
     E._project(db, project_id)
+    role = role if role in ("template", "template_ipa1", "previous") else ""
+    old_t = None
+    if str(replaces).strip().isdigit():
+        old_t = _get(db, EstBillFormat, int(replaces))
+        if old_t.project_id != project_id or not is_template(old_t):
+            raise HTTPException(400, "That is not this project's bill format.")
+        role = role if role.startswith("template") else old_t.role
     cid = E._contract_ok(db, project_id, int(contract_id) if str(contract_id).strip().isdigit() else None)
     if file is None:
         if not upload_id:
@@ -1909,11 +2023,35 @@ async def upload_format(project_id: int = Form(...), name: str = Form(""), file:
             "detail": f"{n} of {chk['formulas']} formulas in this workbook {'does' if n == 1 else 'do'} not give Excel's own figure here - bills made from it could be wrong.",
             "different": chk["different"][:10], "formulas": chk["formulas"], "same": chk["same"], "mismatch": chk["mismatch"]})
     f = EstBillFormat(project_id=project_id, contract_id=cid, name=(name or "").strip()[:120] or re.sub(r"\.xlsx?$", "", file.filename or "Bill format", flags=re.I)[:120],
-                      filename=(file.filename or "")[:200], data=data, model=json.dumps(model), checked=json.dumps(chk), created_by=user.id)
+                      filename=(file.filename or "")[:200], data=data, model=json.dumps(model), checked=json.dumps(chk), created_by=user.id,
+                      role=role)
+    if old_t is not None and f.contract_id != old_t.contract_id:
+        f.contract_id = old_t.contract_id
     db.add(f)
+    db.flush()
+    kept = []
+    if old_t is not None:
+        # replaced: bills still being made move to the new layout and formulas when their typed cells fit it;
+        # bills sent, approved or paid keep the format they were issued with
+        fits = same_layout(_model(old_t), model)
+        for b in db.query(EstBill).filter(EstBill.format_id == old_t.id).all():
+            if b.status in OPEN_STATUS:
+                if fits:
+                    b.format_id = f.id
+                else:
+                    kept.append(b.label or str(b.seq))
+        old_t.role = "template_old"
     db.commit()
-    E.M.log_action(db, user.id, "est_bill_format", f"project #{project_id}: bill format {f.filename} ({chk['same']}/{chk['formulas']} formulas as Excel)")
-    return {"id": f.id, "formulas": chk["formulas"], "same": chk["same"], "different": chk["different"][:10],
+    if old_t is not None and db.query(EstBill).filter(EstBill.format_id == old_t.id).count() == 0:
+        db.delete(old_t)                                 # nothing issued on it: the old template goes
+        db.commit()
+        for c_ in (_MODEL_CACHE, _LIST_CACHE, _RECHECK):
+            c_.pop(old_t.id, None)
+    what = {"template": "bill format (template)", "template_ipa1": "bill format (template, its figures as IPA 1)",
+            "previous": "previous bill", "": "bill workbook"}[role]
+    E.M.log_action(db, user.id, "est_bill_format", f"project #{project_id}: {what} {f.filename} ({chk['same']}/{chk['formulas']} formulas as Excel)"
+                   + (f" - replaces {old_t.filename}" if old_t is not None else ""))
+    return {"id": f.id, "role": role, "kept_old_layout": kept, "formulas": chk["formulas"], "same": chk["same"], "different": chk["different"][:10],
             "lines": sum(len(t["lines"]) for t in mp["progress"]), "sheets": [t["sheet"] for t in mp["progress"]],
             "bill_no": bool(mp.get("bill_no")), "issue_date": bool(mp.get("issue_date")), "total_due": bool(mp.get("total_due")),
             "payments": bool(mp.get("payments"))}
@@ -1935,6 +2073,9 @@ def move_format(fid: int, payload: dict = Body(...), db: Session = Depends(get_d
 def delete_format(fid: int, db: Session = Depends(get_db), user: models.User = E.VIEW):
     f = _get(db, EstBillFormat, fid)
     n = db.query(EstBill).filter(EstBill.format_id == fid).count()
+    issued = db.query(EstBill).filter(EstBill.format_id == fid, ~EstBill.status.in_(OPEN_STATUS)).count()
+    if is_template(f) and issued:
+        raise HTTPException(400, f"{issued} bill(s) sent or approved on this bill format keep it - use Replace to change the layout for new bills.")
     if n and user.role != "admin":
         raise HTTPException(400, f"{n} bill(s) are made on this format - only an admin can remove it (and they go with it).")
     db.query(EstBill).filter(EstBill.format_id == fid).delete(synchronize_session=False)
@@ -1966,10 +2107,20 @@ def new_bill(payload: dict = Body(...), db: Session = Depends(get_db), user: mod
         fmt, last = next_source(db, pid, cid)      # the latest bill - with whatever was added on it
     if not fmt or fmt.project_id != pid:
         raise HTTPException(400, "Upload the bill format for this " + ("contract" if cid else "project") + " first.")
+    if last is not None and is_template(db.get(EstBillFormat, last.format_id)):
+        # the template was replaced since the last bill: the new one is used when the bill's cells fit it
+        cur_t = _current_template(db, pid, fmt.contract_id)
+        if cur_t and cur_t.id != fmt.id and same_layout(_model(fmt), _model(cur_t)):
+            fmt = cur_t
     prev_inputs = _inputs(last) if last else {}
     model = _bill_model(fmt, prev_inputs)
-    prev_values = BE.calculate(model, prev_inputs)
-    inputs = BE.roll_over(model, prev_inputs, prev_values, E.today())
+    if last is None and is_template(fmt):
+        # IPA 1 from the bill format (template): every Previous is 0; the template's figures are this bill's only
+        # when the person said so on uploading
+        inputs = BE.first_bill(model, fmt.role == "template_ipa1", E.today())
+    else:
+        prev_values = BE.calculate(model, prev_inputs)
+        inputs = BE.roll_over(model, prev_inputs, prev_values, E.today())
     model = _bill_model(fmt, inputs)                       # rows the roll-over put in (a heading for this bill's fees)
     for sh_, inp_ in inputs.items():                       # last bill's carried lines are history now; this bill carries afresh
         if isinstance(inp_, dict):
