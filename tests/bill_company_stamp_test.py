@@ -70,7 +70,7 @@ due0 = c.get(f"/store/est/ipa/bill/{bid}", headers=H).json()["total_due"]
 
 # ---- Settings ---------------------------------------------------------------------------------------------------
 r = c.get("/store/est/ipa/stamp/company", headers=H).json()
-ck("Settings > Company stamp: none yet, 38 mm across by default", r["present"] is False and r["size_mm"] == 38)
+ck("Settings > Company stamp: none yet (no uploaded bill carries one), 38 mm across by default", r["present"] is False and r["size_mm"] == 38)
 r = c.post("/store/est/ipa/stamp/company", headers=H, files={"file": ("small.png", Image.new("RGBA", (100, 100)).tobytes() and b"x", "image/png")})
 ck("not an image: refused in plain words", r.status_code == 400 and "image" in r.json()["detail"], r.text)
 sm = io.BytesIO(); Image.new("RGBA", (120, 120), (20, 60, 160, 255)).save(sm, "PNG")
@@ -166,6 +166,27 @@ c.delete("/store/est/ipa/stamp/company", headers=H)
 ck("removed: the pages are as before", [images_on(p) for p in pdf_pages()] == before_imgs)
 logs = [a.details for a in db.query(models.AuditLog).filter(models.AuditLog.action == "est_company_stamp").all()]
 ck("each change in the activity log", len(logs) >= 3, logs)
+
+# ---- none uploaded, but a bill workbook already uploaded carries the INFINIA stamp: that one is used at once -------
+db.query(models.Setting).filter(models.Setting.key == EB.STAMP_KEY).delete(); db.commit()
+EB._STAMP_CACHE.clear(); EB._EXP_CACHE.clear()
+import openpyxl
+from openpyxl.drawing.image import Image as XLImage
+T3 = "/tmp/claude-0/bills/with-stamp.xlsx"
+wb3 = openpyxl.load_workbook(T); sq = Image.new("RGBA", (400, 400), (0, 0, 0, 0)); ImageDraw.Draw(sq).ellipse((10, 10, 390, 390), fill=(25, 55, 150, 255))
+sp = "/tmp/claude-0/bills/sq.png"; sq.save(sp)
+xi = XLImage(sp); xi.width, xi.height = 90, 90; wb3["IPA"].add_image(xi, "D12"); wb3.save(T3)
+c.post("/store/est/projects", headers=H, json={"code": "913", "name": "Villa 913", "client": "Test client"})
+p3 = next(p["id"] for p in c.get("/store/est/meta", headers=H).json()["projects"] if p["code"] == "913")
+c.post("/store/est/ipa/format", headers=H, data={"project_id": str(p3), "role": "previous"}, files={"file": ("913-IPA 09.xlsx", open(T3, "rb").read(), "application/octet-stream")})
+r = c.get("/store/est/ipa/stamp/company", headers=H).json()
+ck("none uploaded: the stamp in an uploaded bill (913-IPA 09) is the company stamp, said so in Settings",
+   r["present"] and "913-IPA 09" in r["by"] and "taken from the uploaded bills" in r["by"], {k: r.get(k) for k in ("present", "by")})
+pv = c.get(f"{U}?token={tok()}&format=preview").text
+ck("...and it is on every page of the 925 bill at once", len(re.findall(r'<img class="stp"', pv)) == len(re.findall(r'<section class="pg ', pv)) > 0)
+c.delete("/store/est/ipa/stamp/company", headers=H)
+EB._STAMP_CACHE.clear()
+ck("removed on purpose: not taken from the workbooks again", c.get("/store/est/ipa/stamp/company", headers=H).json()["present"] is False)
 
 c.__exit__(None, None, None)
 print("\n" + ("ALL PASS" if not FAIL else f"{len(FAIL)} FAILED: " + "; ".join(FAIL)))

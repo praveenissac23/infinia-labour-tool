@@ -1747,6 +1747,8 @@ def company_stamp(db):
     """The stamp as the bill pages draw it: {"data": base64 PNG, "ext", "w", "h" (pixels), "size_mm", "right_mm",
     "bottom_mm"}; None when none is uploaded."""
     row = db.query(models.Setting).filter(models.Setting.key == STAMP_KEY).first()
+    if row is None and not _STAMP_CACHE.get("looked"):
+        row = _stamp_from_workbooks(db)                  # none uploaded yet: the one in the bills already uploaded
     if not row or not row.value:
         return None
     pos = db.query(models.Setting).filter(models.Setting.key == STAMP_POS_KEY).first()
@@ -1764,6 +1766,51 @@ def company_stamp(db):
         return None
     _STAMP_CACHE["v"] = (tag, st)
     return st
+
+
+def _stamp_from_workbooks(db):
+    """No stamp uploaded in Settings yet: the INFINIA stamp found in the bill workbooks already uploaded is kept as the
+    company stamp - the round stamp in coloured ink the bills have carried, the one on the most sheets (912 / 913 /
+    914 / 915 / 919 carry the same one on nearly every sheet) - so it is on every bill at once, and Settings shows it
+    ("taken from ..."), to be replaced if it is not the right one. Looked for once; one workbook read at a time."""
+    import hashlib
+    _STAMP_CACHE["looked"] = True
+    try:
+        seen = {}                                        # picture -> [sheets carrying it, its data, a file it is in]
+        ids = [i for (i,) in db.query(EstBillFormat.id).order_by(EstBillFormat.id.desc()).all()]
+        for fid in ids:
+            f = db.get(EstBillFormat, fid)
+            try:
+                m = json.loads(f.model or "{}")
+            except ValueError:
+                continue
+            for sh in m.get("sheets", []):
+                for im in sh.get("images", []):
+                    h = hashlib.sha1(im.get("data", "").encode()).hexdigest()
+                    if h in seen:
+                        seen[h][0] += 1
+                    elif BE.is_stamp(dict(im)):
+                        seen[h] = [1, im["data"], f.filename]
+            del m
+            db.expire(f)
+        if not seen:
+            return None
+        n, data, fname = max(seen.values(), key=lambda x: x[0])
+        from PIL import Image
+        I = Image.open(io.BytesIO(base64.b64decode(data))).convert("RGBA")
+        buf = io.BytesIO(); I.save(buf, "PNG")
+        meta = {"png": base64.b64encode(buf.getvalue()).decode(), "w": I.size[0], "h": I.size[1],
+                "by": f"taken from the uploaded bills ({fname})", "on": E.today().isoformat()}
+        row = models.Setting(key=STAMP_KEY, value=json.dumps(meta))
+        db.add(row)
+        db.commit()
+        E.M.log_action(db, None, "est_company_stamp", f"company stamp taken from the uploaded bills ({fname}, on {n} sheets; {I.size[0]} x {I.size[1]} px) - "
+                       "on every page of every bill; replace it in Settings > Company stamp if it is not the right one")
+        return row
+    except Exception as e:
+        db.rollback()
+        print("company stamp not found in the workbooks:", repr(e))
+    return None
 
 
 def stamped(db, model):
@@ -1858,7 +1905,11 @@ def place_company_stamp(payload: dict = Body(...), db: Session = Depends(get_db)
 
 @router.delete("/store/est/ipa/stamp/company")
 def delete_company_stamp(db: Session = Depends(get_db), user: models.User = Depends(E.M.require_screen("settings_company"))):
-    db.query(models.Setting).filter(models.Setting.key == STAMP_KEY).delete()
+    row = db.query(models.Setting).filter(models.Setting.key == STAMP_KEY).first()
+    if row:
+        row.value = ""                                   # kept empty: removed on purpose, not looked for again
+    else:
+        db.add(models.Setting(key=STAMP_KEY, value=""))
     db.commit()
     _STAMP_CACHE.clear(); _EXP_CACHE.clear()
     E.M.log_action(db, user.id, "est_company_stamp", "company stamp taken off - bills print without it")
