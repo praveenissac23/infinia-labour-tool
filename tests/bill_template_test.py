@@ -51,9 +51,13 @@ def upload(pid, path, role, replaces=""):
     return r.json()
 
 
+WARN = {}
+
+
 def new(pid):
     r = c.post("/store/est/ipa/new", headers=H, json={"project_id": pid})
     assert r.status_code == 200, r.text
+    WARN[pid] = r.json().get("warn", "")
     return c.get(f"/store/est/ipa/bill/{r.json()['id']}", headers=H).json()
 
 
@@ -83,7 +87,7 @@ fe = b1["fees"][0]
 ck("3 IPA 1: the template's fee is THIS bill's line, nothing claimed in earlier bills",
    [x["desc"]["value"] for x in fe["rows"] if not x["head"]] == ["Change Contractor Fee"] and fe["total"] == 520 and not fe["earlier"], (fe["rows"], fe["earlier"]))
 ck("3 IPA 1: work done this month = the file's work done (This month = Total)", all(abs((l["total"] or 0) - (l["prev"] or 0) - (l["total"] or 0)) < 1e-9 for l in lines(b1)) and any((l["total"] or 0) > 0 for l in lines(b1)))
-ck(f"3 IPA 1 total due = the file's own total ({FILE_TOTAL:,.2f})", abs(b1["total_due"] - FILE_TOTAL) < 0.005, (b1["total_due"], FILE_TOTAL))
+ck(f"3 IPA 1 total due = the file's own total ({FILE_TOTAL:,.2f}), so nothing to warn about", abs(b1["total_due"] - FILE_TOTAL) < 0.005 and not WARN[p1], (b1["total_due"], FILE_TOTAL, WARN[p1]))
 lst = c.get(f"/store/est/ipa/list?project_id={p1}", headers=H).json()
 ck("1 the template still is not a previous bill once IPA 1 is made on it (the next bill carries from IPA 1)",
    lst["next_from"]["0"]["kind"] == "bill" and lst["next_from"]["0"]["id"] == b1["id"])
@@ -107,6 +111,13 @@ ck("3 layout only: IPA 1 with nothing done, no fee, no previous payments",
    and not any(x["desc"]["value"] for x in b["fees"][0]["rows"]) and not b["fees"][0]["earlier"] and pays(b) == [],
    ([(l["prev"], l["total"]) for l in lines(b)], b["fees"][0]))
 ck("3 layout only: one empty fee line ready to type", len(b["fees"][0]["rows"]) == 1)
+ck("3 layout only: figures typed in the file outside the % lines (MC SCOPE 250,000) are said, not left silently on IPA 1",
+   "262,500.00" in WARN[p2] and "Clear them" in WARN[p2], WARN[p2])
+p6 = project("930")
+upload(p6, P, "template_ipa1")                              # a file showing earlier payments, said to be IPA 1's figures
+b6 = new(p6)
+ck("3 figures as IPA 1 from a file with earlier payments: IPA 1 has none (Previous 0), and the difference with the file is said",
+   pays(b6) == [] and all((l["prev"] or 0) == 0 for l in lines(b6)) and "the file says" in WARN[p6], (pays(b6), WARN[p6]))
 
 # ---- 4: bills from before the app, plus a template ---------------------------------------------------------------
 p3 = project("927")
@@ -132,7 +143,8 @@ lst = c.get(f"/store/est/ipa/list?project_id={p1}", headers=H).json()
 ck("Replace: the old template is kept only for the bill issued on it, and is no longer in use",
    {f["id"]: f["role"] for f in lst["formats"]} == {t_old["id"]: "template_old", up2["id"]: "template_ipa1"}, [(f["id"], f["role"]) for f in lst["formats"]])
 
-# ---- 5: the one-time fix ---------------------------------------------------------------------------------------
+# ---- 5: the one-time fix (only the cases named - on live, 925's upload 87 / bill 57) ---------------------------
+ck("5 on live only 925 is named", est_onetime.TEMPLATE_BILL1 == [("925", 87, 57, 107569.00)])
 p4 = project("928")
 upload(p4, T, "")                                          # as before 01/12/2026: taken as "Previous bills - Bill 1"
 bad = new(p4)
@@ -147,7 +159,15 @@ db.expire_all(); ya = db.get(EB.EstBill, appr["id"]); ya.status = "Approved"; db
 due_appr = ya.total_due
 db.query(models.Setting).filter(models.Setting.key == "est_onetime_template_bill1_20261201").delete()   # it ran at start, before these
 db.query(models.AuditLog).filter(models.AuditLog.action == "est_onetime").delete(); db.commit()
-est_onetime.template_bill1(database.SessionLocal)
+f928 = db.get(EB.EstBill, bad["id"]).format_id
+est_onetime.template_bill1(database.SessionLocal, [("928", f928, bad["id"], FILE_TOTAL + 1)])     # the total named is not met
+db.expire_all()
+ck("5 IPA 1 not coming to the figure named: nothing changed, and it is tried again at the next start",
+   abs(db.get(EB.EstBill, bad["id"]).total_due - bad["total_due"]) < 0.005 and (db.get(EB.EstBillFormat, f928).role or "") == ""
+   and not db.query(models.Setting).filter(models.Setting.key == "est_onetime_template_bill1_20261201").first())
+f929 = db.get(EB.EstBill, appr["id"]).format_id
+CASES = [("928", f928, bad["id"], FILE_TOTAL), ("929", f929, appr["id"], FILE_TOTAL)]
+est_onetime.template_bill1(database.SessionLocal, CASES)
 db.expire_all()
 fixed = c.get(f"/store/est/ipa/bill/{bad['id']}", headers=H).json()
 ck("5 928: the Draft is IPA 1 now - total due the file's own, the fee claimed in it, nothing earlier, no previous payments",
@@ -162,7 +182,7 @@ ck("5 activity log: the fix for 928, and 929 listed for a person (approved, not 
    any("928" in x and "IPA 1" in x for x in logs) and any("929" in x and "look at" in x for x in logs), logs)
 ck("5 929 (approved): not changed", abs(db.get(EB.EstBill, appr["id"]).total_due - due_appr) < 0.005 and db.get(EB.EstBill, appr["id"]).status == "Approved")
 ck("5 the bill as it was is kept to put back", db.query(models.Setting).filter(models.Setting.key == f"est_template_bill1_backup_{bad['id']}").first() is not None)
-est_onetime.template_bill1(database.SessionLocal)
+est_onetime.template_bill1(database.SessionLocal, CASES)
 db.expire_all()
 ck("5 runs once", abs(db.get(EB.EstBill, bad["id"]).total_due - FILE_TOTAL) < 0.005 and
    db.query(models.AuditLog).filter(models.AuditLog.action == "est_bill_template_fix").count() == 1)

@@ -232,13 +232,19 @@ def summary_mirror(SessionLocal):
         db.close()
 
 
-def template_bill1(SessionLocal):
-    """Bill formats that were taken as "Previous bills - Bill 1" (01/12/2026: "Upload bill format is a TEMPLATE ONLY.
-    It is never a bill"). An uploaded workbook with bill no. 1, the only bill of its project / contract uploaded, with
-    one bill made on it that is still a Draft: made a template (its figures as IPA 1) and that bill made again as
-    IPA 1 - every Previous 0, the workbook's own total (925: Change Contractor Fee 520.00 claimed in IPA 1, total due
-    107,569.00). A bill sent, approved or paid on such a workbook is not touched - listed in the log for a person to
-    look at. Each fix is in the activity log, with the bill as it was kept to put back."""
+# The one project found (01/12/2026, every project checked: every other upload is a bill sent before the app -
+# 912, 913, 914, 915, 919, 908, 909): 925's "925_Interim Bill 01_01-12-26.xlsx" (upload 87) taken as "Previous bills -
+# Bill 1", its IPA 1 (bill 57) still a Draft; IPA 1 must come to the file's own total due 107,569.00.
+# (project code, upload id, bill id, total due IPA 1 must come to)
+TEMPLATE_BILL1 = [("925", 87, 57, 107569.00)]
+
+
+def template_bill1(SessionLocal, cases=None):
+    """925's bill format taken as "Previous bills - Bill 1" (01/12/2026: "Upload bill format is a TEMPLATE ONLY. It
+    is never a bill"): the upload made the template (its figures as IPA 1) and its Draft made again as IPA 1 - every
+    Previous 0, the Change Contractor Fee 520.00 claimed in IPA 1, total due 107,569.00. Only the case named (an upload
+    of a genuine Bill 1 looks the same in the data, so nothing is guessed). Nothing changes unless IPA 1 comes to the
+    figure named; a bill no longer a Draft is left for a person and said so. Not done -> tried again at the next start."""
     key = "est_onetime_template_bill1_20261201"
     db = SessionLocal()
     try:
@@ -246,35 +252,26 @@ def template_bill1(SessionLocal):
             return
         import est_bills as EB
         import estimation as E
-        from sqlalchemy import or_
-        notes, review = [], []
-        # only uploads with a bill made on them are looked at (each workbook read one at a time, never all at once)
-        ids = [i for (i,) in db.query(EB.EstBill.format_id).distinct().all()]
-        for fid in ids:
-            f = db.get(EB.EstBillFormat, fid)
-            if not f or (f.role or "") not in ("", "previous"):
+        notes, review, retry = [], [], False
+        for code, fid, bid, due in (cases or TEMPLATE_BILL1):
+            f, b = db.get(EB.EstBillFormat, fid), db.get(EB.EstBill, bid)
+            p = db.get(E.EstProject, f.project_id) if f else None
+            if not (f and b and p and (p.code or "") == code and b.format_id == f.id):
+                continue                              # not this database (a test copy without it): nothing to do
+            if (f.role or "").startswith("template"):
+                continue                              # done already
+            if b.status not in EB.OPEN_STATUS:
+                review.append(f"Project {code} bill {b.label or b.seq} is {b.status} - not changed, for a person to look at")
                 continue
-            others = db.query(EB.EstBillFormat.id).filter(EB.EstBillFormat.project_id == f.project_id, EB.EstBillFormat.id != f.id,
-                                                          or_(EB.EstBillFormat.role.is_(None), ~EB.EstBillFormat.role.like("template%")))
-            if f.contract_id:
-                others = others.filter(EB.EstBillFormat.contract_id == f.contract_id)
-            if others.count():
-                continue                              # bills from before the app were uploaded: it is one of them
-            if EB._format_no(f)[0] != 1:
-                continue
-            bills = db.query(EB.EstBill).filter(EB.EstBill.format_id == f.id).order_by(EB.EstBill.seq).all()
-            p = db.get(E.EstProject, f.project_id)
-            code = (p.code if p else "") or f"#{f.project_id}"
-            if any(b.status not in EB.OPEN_STATUS for b in bills) or len(bills) != 1:
-                review.append(f"{code} {f.filename}: bills " + ", ".join(f"{b.label or b.seq} ({b.status})" for b in bills))
-                continue
-            b = bills[0]
             EB._undo_skip()
             try:
                 was, now, old = EB.redo_first_bill(db, f, b)
+                if abs((now or 0) - due) > 0.005:
+                    raise ValueError(f"IPA 1 would total {now or 0:,.2f}, not {due:,.2f}")
             except Exception as e:
                 db.rollback()
-                review.append(f"{code} bill {b.label}: left as it was ({type(e).__name__}: {e})")
+                retry = True
+                review.append(f"Project {code} bill {b.label or b.seq}: NOT changed ({type(e).__name__}: {e}) - tried again at the next start")
                 continue
             db.add(models.Setting(key=f"est_template_bill1_backup_{b.id}", value=json.dumps({"inputs": old, "total_due": was, "format_role": ""})))
             line = (f"Project {code}: {f.filename} is the bill format (template), not a previous bill; its Draft bill made again as IPA 1 "
@@ -282,6 +279,9 @@ def template_bill1(SessionLocal):
             db.add(models.AuditLog(action="est_bill_template_fix", details=line[:2000]))
             db.commit()
             notes.append(line)
+        if retry:
+            _note(db, "Bill format taken as a previous bill: " + "; ".join(review))
+            return
         db.add(models.Setting(key=key, value="1"))
         db.add(models.AuditLog(action="est_onetime", details=("Bill formats taken as previous bills: " + ("; ".join(notes) or "none to fix")
                                                               + (" | for a person to look at (not changed): " + "; ".join(review) if review else ""))[:4000]))

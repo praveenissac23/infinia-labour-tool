@@ -2113,8 +2113,7 @@ def first_bill(model, figures, today=None):
             r = ln["r"]
             tot = vals.get(f"{r},{t['tot_c']}")
             tot = float(tot) if figures and isinstance(tot, (int, float)) else 0.0
-            if ln.get("typed_prev"):
-                put(sh, r, t["prev_c"], 0.0)
+            put(sh, r, t["prev_c"], 0.0)                     # typed or a formula: nothing billed before IPA 1
             if ln.get("typed_total"):
                 put(sh, r, t["tot_c"], tot)
             elif ln.get("how") == "cur" and t.get("cur_c"):

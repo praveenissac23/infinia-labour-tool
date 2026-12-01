@@ -214,7 +214,7 @@ function uploadFormat(old) {
     if (!r) return;
     const ok = r.same === r.formulas;
     const gaps = formatGaps(r);
-    const kept = (r.kept_old_layout || []).length ? ` Draft bill ${r.kept_old_layout.join(", ")} keeps the old layout (its cells are not where the new file has them) - delete it and make it again to use the new one.` : "";
+    const kept = r.layout_changed ? ` The new file's layout is different (sheets, lines or tables are not where they were), so bills already made cannot move to it: ${(r.kept_old_layout || []).length ? `Draft bill ${r.kept_old_layout.join(", ")} and ` : ""}the next bill keep the old layout. Only a project with no bill yet starts on the new file.` : "";
     toast(`Bill format ${old ? "replaced" : "kept"} (a template - never a bill). ${figs === "yes" ? "IPA 1 takes its figures." : "IPA 1 starts empty."} ${ok ? `All ${r.formulas} formulas give Excel's own figures.` : `${r.same} of ${r.formulas} formulas match Excel - check the bill before sending.`}${gaps}${kept}`,
           { ms: gaps || !ok || kept ? 15000 : 7000, err: !ok || !!gaps || !!kept });
     billsRedraw();
@@ -245,7 +245,9 @@ async function newBill() {
   const nf = nextFrom();
   try {
     const r = await POST("/store/est/ipa/new", { project_id: ST.pid, contract_id: IPA.list.contract_id || null });
-    toast(nf.kind === "template" ? `IPA 1 started on the bill format${nf.figures ? " - with the file's figures" : ""}` : `New bill started from bill ${nf.label || ""}${nf.kind === "bill" ? " (with everything added on it)" : ""}`); billsRedraw(); openBill(r.id);
+    if (r.warn) toast(r.warn, { err: true, ms: 20000 });
+    else toast(nf.kind === "template" ? `IPA 1 started on the bill format${nf.figures ? " - with the file's figures" : ""}` : `New bill started from bill ${nf.label || ""}${nf.kind === "bill" ? " (with everything added on it)" : ""}`);
+    billsRedraw(); openBill(r.id);
   } catch (e) { fail(e); }
 }
 function nextFrom() { return ((IPA.list.next_from || {})[String(IPA.list.contract_id || 0)]) || {}; }

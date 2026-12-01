@@ -1757,11 +1757,15 @@ def redo_first_bill(db, fmt, b, user_id=None):
     keep = mapped_cells(model)
     issue = b.issue_date or E.today()
     new = BE.first_bill(model, True, issue)
+    names = {x["name"] for x in model["sheets"]}
     for sh, cells in old.items():
-        if not isinstance(cells, dict) or cells.get("_rows"):
-            continue                                  # rows put in on the old bill: its cells are not where the template's are
+        if sh not in names or not isinstance(cells, dict) or cells.get("_rows"):
+            continue                                  # bill options, pages; rows put in on the old bill (its cells are not where the template's are)
+        for k in ("_fmt", "_rowh"):                   # the office's own formatting
+            if cells.get(k) and k not in new.get(sh, {}):
+                new.setdefault(sh, {})[k] = cells[k]
         for k, v in cells.items():
-            if k.startswith("_"):
+            if not re.match(r"^\d+,\d+$", k):
                 continue
             r, c = (int(x) for x in k.split(","))
             if (r, c) not in keep.get(sh, set()) and k not in new.get(sh, {}):
@@ -2029,7 +2033,7 @@ async def upload_format(project_id: int = Form(...), name: str = Form(""), file:
         f.contract_id = old_t.contract_id
     db.add(f)
     db.flush()
-    kept = []
+    kept, fits = [], True
     if old_t is not None:
         # replaced: bills still being made move to the new layout and formulas when their typed cells fit it;
         # bills sent, approved or paid keep the format they were issued with
@@ -2038,6 +2042,11 @@ async def upload_format(project_id: int = Form(...), name: str = Form(""), file:
             if b.status in OPEN_STATUS:
                 if fits:
                     b.format_id = f.id
+                    inp_ = _inputs(b)
+                    m_ = _bill_model(f, inp_)
+                    inp_, v_ = _calc(m_, inp_)
+                    b.inputs = json.dumps(inp_)
+                    _save_totals(b, m_, v_)          # its totals as the new file works them out
                 else:
                     kept.append(b.label or str(b.seq))
         old_t.role = "template_old"
@@ -2051,7 +2060,7 @@ async def upload_format(project_id: int = Form(...), name: str = Form(""), file:
             "previous": "previous bill", "": "bill workbook"}[role]
     E.M.log_action(db, user.id, "est_bill_format", f"project #{project_id}: {what} {f.filename} ({chk['same']}/{chk['formulas']} formulas as Excel)"
                    + (f" - replaces {old_t.filename}" if old_t is not None else ""))
-    return {"id": f.id, "role": role, "kept_old_layout": kept, "formulas": chk["formulas"], "same": chk["same"], "different": chk["different"][:10],
+    return {"id": f.id, "role": role, "kept_old_layout": kept, "layout_changed": old_t is not None and not fits, "formulas": chk["formulas"], "same": chk["same"], "different": chk["different"][:10],
             "lines": sum(len(t["lines"]) for t in mp["progress"]), "sheets": [t["sheet"] for t in mp["progress"]],
             "bill_no": bool(mp.get("bill_no")), "issue_date": bool(mp.get("issue_date")), "total_due": bool(mp.get("total_due")),
             "payments": bool(mp.get("payments"))}
@@ -2112,12 +2121,14 @@ def new_bill(payload: dict = Body(...), db: Session = Depends(get_db), user: mod
         cur_t = _current_template(db, pid, fmt.contract_id)
         if cur_t and cur_t.id != fmt.id and same_layout(_model(fmt), _model(cur_t)):
             fmt = cur_t
+    first_from = None
     prev_inputs = _inputs(last) if last else {}
     model = _bill_model(fmt, prev_inputs)
     if last is None and is_template(fmt):
         # IPA 1 from the bill format (template): every Previous is 0; the template's figures are this bill's only
         # when the person said so on uploading
         inputs = BE.first_bill(model, fmt.role == "template_ipa1", E.today())
+        first_from = fmt
     else:
         prev_values = BE.calculate(model, prev_inputs)
         inputs = BE.roll_over(model, prev_inputs, prev_values, E.today())
@@ -2154,7 +2165,18 @@ def new_bill(payload: dict = Body(...), db: Session = Depends(get_db), user: mod
     db.add(b)
     db.commit()
     E.M.log_action(db, user.id, "est_bill_new", f"project #{pid}: bill {b.label} started")
-    return {"id": b.id}
+    warn = ""
+    if first_from is not None:                    # IPA 1 checked against what the person said on uploading
+        if first_from.role == "template_ipa1":
+            t_ = model["map"].get("total_due") or {}
+            own = BE.calculate(_model(first_from), {}).get(t_.get("sheet"), {}).get(f"{t_.get('r')},{t_.get('c')}") if t_ else None
+            if isinstance(own, (int, float)) and abs((b.total_due or 0) - own) > 0.005:
+                warn = (f"IPA 1 comes to AED {b.total_due or 0:,.2f}, the file says {own:,.2f}: the file shows earlier payments or "
+                        "earlier figures, and IPA 1 has none. Check IPA 1 against the file before sending.")
+        elif abs(b.total_due or 0) > 0.005 or abs(b.work_done or 0) > 0.005:
+            warn = (f"The file is used as layout only, but IPA 1 already comes to AED {b.total_due or 0:,.2f} - figures typed in the file "
+                    "outside the Previous % / Total % lines (a lump sum on the Summary, say). Clear them on IPA 1 before sending.")
+    return {"id": b.id, "warn": warn}
 
 
 def _parse(v):
