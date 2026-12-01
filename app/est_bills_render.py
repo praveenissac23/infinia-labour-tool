@@ -739,6 +739,104 @@ def autowrap(model, values, inputs=None):
 _XL_JS = '<script>function xlGet(a){var m=document.getElementById("xlmsg");m.textContent="Preparing Excel\\u2026";\nfetch(a.href).then(function(r){if(!r.ok)return r.json().then(function(j){throw new Error(j.detail||"The Excel file could not be made.")});\nvar cd=r.headers.get("content-disposition")||"",n=/filename\\*=UTF-8\'\'([^;]+)/i.exec(cd);return r.blob().then(function(b){var x=document.createElement("a");\nx.href=URL.createObjectURL(b);x.download=n?decodeURIComponent(n[1]):"bill.xlsx";document.body.appendChild(x);x.click();x.remove();m.textContent="Excel downloaded";setTimeout(function(){m.textContent=""},4000)})})\n.catch(function(e){m.textContent=e.message});return false}</script>'
 
 
+MM = 72 / 25.4
+
+
+def company_stamp_size(model):
+    """(width, height) in points of the company stamp on the page, or None: about 38 mm across (Settings), its own
+    proportions kept."""
+    st = model.get("_company_stamp")
+    if not st:
+        return None
+    w = float(st.get("size_mm") or 38) * MM
+    return w, w * (st.get("h") or 1) / max(1, st.get("w") or 1)
+
+
+def stamp_spot(model, s, values, inputs, pl, prow):
+    """Where the company stamp goes on one printed page -> (left, top) in points from the page's top-left (01/12/2026).
+    Bottom-right, next to the signatures, just above the footer, in from the edge as Settings says - but never on a
+    figure, a total, any text or a picture: when something is there it goes to the nearest empty space (up, then to
+    the left). Worked out from what the page shows, so the PDF, the preview and print put it in the same place."""
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    sw, sh = company_stamp_size(model)
+    st = model["_company_stamp"]
+    PW, PH, sc, px = pl["pw"], pl["ph"], pl["sc"], 0.75
+    cols, cw, rh, merges, covered = pl["cols"], pl["cw"], pl["rh"], pl["merges"], pl["covered"]
+    styles = model.get("styles") or []
+    vals = values.get(s["name"], {})
+    colx, x = {}, pl["x0"]
+    for c in cols:
+        colx[c] = x; x += cw[c] * px * sc
+    rowy, y = {}, pl["y0"]
+    for r in prow:
+        rowy[r] = y; y += rh[r] * px * sc
+    occ = []                                           # (left, top, right, bottom) from the page's top-left
+    for r in prow:
+        for c in cols:
+            if (r, c) in covered:
+                continue
+            k = f"{r},{c}"
+            cell = s["cells"].get(k) or {}
+            v = vals.get(k, cell.get("v"))
+            if v in (None, "") or (isinstance(v, str) and not v.strip()):
+                continue
+            stl = styles[cell.get("s", 0)] if styles else {}
+            txt = fmt(v, stl.get("nf") or "General") if not isinstance(v, str) else v
+            x0, w, hgt = colx[c], cw[c] * px * sc, rh[r] * px * sc
+            if (r, c) in merges:
+                mr2, mc2 = merges[(r, c)]
+                w = sum(cw[cc] * px * sc for cc in cols if c <= cc <= mc2)
+                hgt = sum(rh[rr] * px * sc for rr in prow if r <= rr <= mr2)
+            fs = float(stl.get("sz") or 11) * sc
+            tw = min(w, max(stringWidth(t_, "Helvetica-Bold", fs) for t_ in str(txt).split("\n")) + 4) if not stl.get("wrap") else w
+            ha = stl.get("ha") or ("right" if isinstance(v, (int, float)) else "left")
+            if ha == "right":
+                l_ = x0 + w - tw
+            elif ha in ("center", "centerContinuous", "distributed"):
+                l_ = x0 + (w - tw) / 2
+            else:
+                l_ = x0
+            if ha == "left" and not stl.get("wrap") and tw >= w:   # long text runs on over the empty cells to its right
+                tw = min(stringWidth(str(txt), "Helvetica-Bold", fs) + 4, PW)
+            occ.append((l_, rowy[r], l_ + tw, rowy[r] + hgt))
+    for im in s.get("images", []):                     # pictures: the logo, signatures, the consultant's stamp
+        if not _img_on(im, set(prow), s):
+            continue
+        rowy_px = {r: (rowy[r] - pl["y0"]) / (px * sc) for r in prow}
+        box = _img_box(im, cols, prow, {c: (colx[c] - pl["x0"]) / (px * sc) for c in cols}, rowy_px, dict(cw), {r: rh[r] for r in prow}, s)
+        if box:
+            bx, by, bw, bh = box
+            occ.append((pl["x0"] + bx * px * sc, pl["y0"] + by * px * sc, pl["x0"] + (bx + bw) * px * sc, pl["y0"] + (by + bh) * px * sc))
+    pad = 3
+    right = PW - pl["mr"] - float(st.get("right_mm") or 0) * MM
+    # just above the footer (the bill, sheet and "Page X of Y" at 7.5 pt over the small print date): never on it
+    foot = max((up + fs for k, t_, fs, up in hf_lines(pl, s["name"], 1, 1, "", "x") if k[0] == "f"), default=16)
+    bottom = PH - pl["mf"] - foot - 4 - float(st.get("bottom_mm") or 0) * MM
+    top_limit = pl["mt"]
+    left_limit = pl["ml"]
+
+    def clear(l_, t_):
+        r_, b_ = l_ + sw, t_ + sh
+        return all(r_ + pad <= o[0] or l_ - pad >= o[2] or b_ + pad <= o[1] or t_ - pad >= o[3] for o in occ)
+
+    best = None
+    step = 6.0
+    ups = int(max(0, (bottom - sh - top_limit)) // step) + 1
+    lefts = int(max(0, (right - sw - left_limit)) // step) + 1
+    for d in range(0, ups + lefts + 1):                # nearest first: up and to the left, step by step
+        for i in range(0, min(d, ups - 1) + 1):
+            j = d - i
+            if j >= lefts:
+                continue
+            l_, t_ = right - sw - j * step, bottom - sh - i * step
+            if clear(l_, t_):
+                best = (l_, t_)
+                break
+        if best:
+            break
+    return best or (right - sw, bottom - sh)            # nowhere empty: its own place (on top, as a stamp would be)
+
+
 def preview_html(model, values, title, pdf_url, excel_url, inputs=None, embed=False, fname=""):
     """The bill page by page exactly as it prints (and as the PDF comes out): each sheet on its own paper and
     orientation, at its print scale, margins and centring, broken where the consultant broke it, the heading rows
@@ -759,13 +857,18 @@ def preview_html(model, values, title, pdf_url, excel_url, inputs=None, embed=Fa
             body, w, hgt = sheet_html(model, sh, values, inputs, rows_only=prow, img_rows=set(prow), stamp=None, grow=pl["grow"])
             hf = []
             bill = model.get("_bill") or title
-            rgt = pl["mr"] + (STAMP_PT + 6 if sh["name"] in stamps else 0)
+            rgt = pl["mr"] + (STAMP_PT + 6 if sh["name"] in stamps and not model.get("_company_stamp") else 0)
             for k, t, fs, up in hf_lines(pl, sh["name"], pno, total, fname or title, bill):
                 txt = escape(t)
                 pos = (f"top:{pl['mh'] * PX:.1f}px" if k[0] == "h" else f"bottom:{(pl['mf'] + up) * PX:.1f}px")
                 side = {"l": f"left:{pl['ml'] * PX:.1f}px", "r": f"right:{(rgt if k[0] == 'f' else pl['mr']) * PX:.1f}px", "c": "left:0;right:0;text-align:center"}[k[1]]
                 hf.append(f'<div class="hf" style="{pos};{side};font-size:{fs}pt">{txt}</div>')
-            if sh["name"] in stamps:                   # the company stamp: bottom right of every page, in the footer
+            if model.get("_company_stamp"):            # the INFINIA stamp on every page (Settings > Company stamp)
+                im = model["_company_stamp"]
+                cw_, ch_ = company_stamp_size(model)
+                lx, ty = stamp_spot(model, sh, values, inputs, pl, prow)
+                hf.append(f'<img class="stp" src="data:image/png;base64,{im["data"]}" alt="" style="left:{lx * PX:.1f}px;top:{ty * PX:.1f}px;width:{cw_ * PX:.1f}px;height:{ch_ * PX:.1f}px">')
+            elif sh["name"] in stamps:                 # the company stamp: bottom right of every page, in the footer
                 im = stamps[sh["name"]]
                 hf.append(f'<img class="stp" src="data:{_mime(im)};base64,{im["data"]}" alt="" style="right:{pl["mr"] * PX:.1f}px;bottom:{pl["mf"] * PX:.1f}px;width:{STAMP_PT * PX:.1f}px;height:{STAMP_PT * PX:.1f}px">')
             out.append(f'<section class="pg {size}{orient}" style="width:{pl["pw"] * PX:.1f}px;height:{pl["ph"] * PX:.1f}px">'
@@ -1235,7 +1338,15 @@ def render_pdf(model, values, title, inputs=None, fname=""):
                     cv.drawImage(img, M + bx * px * sc, TOP - (by + bh) * px * sc, bw * px * sc, bh * px * sc, mask="auto", preserveAspectRatio=False)
                 except Exception:
                     pass
-            if s["name"] in stamps:                     # the company stamp: bottom right of every page, in the footer
+            if model.get("_company_stamp"):              # the INFINIA stamp on every page (Settings > Company stamp)
+                try:
+                    cw_, ch_ = company_stamp_size(model)
+                    lx, ty = stamp_spot(model, s, values, inputs, pl, prow)
+                    img = ImageReader(io.BytesIO(base64.b64decode(model["_company_stamp"]["data"])))
+                    cv.drawImage(img, lx, PH - ty - ch_, cw_, ch_, mask="auto", preserveAspectRatio=True)
+                except Exception as e:
+                    print("company stamp not drawn:", repr(e))
+            elif s["name"] in stamps:                     # the company stamp: bottom right of every page, in the footer
                 try:
                     img = ImageReader(io.BytesIO(base64.b64decode(stamps[s["name"]]["data"])))
                     cv.drawImage(img, PW - pl["mr"] - STAMP_PT, pl["mf"], STAMP_PT, STAMP_PT, mask="auto", preserveAspectRatio=True)
@@ -1243,7 +1354,7 @@ def render_pdf(model, values, title, inputs=None, fname=""):
                     pass
             # the header (the consultant's) and the footer: the bill, the sheet, Page X of Y, the print date small
             bill = model.get("_bill") or title
-            rgt = pl["mr"] + (STAMP_PT + 6 if s["name"] in stamps else 0)
+            rgt = pl["mr"] + (STAMP_PT + 6 if s["name"] in stamps and not model.get("_company_stamp") else 0)
             for k, txt, fs, up in hf_lines(pl, s["name"], pno, total_pages, fname or title, bill):
                 cv.setFont("Helvetica", fs); cv.setFillColorRGB(0, 0, 0)
                 yy = PH - pl["mh"] - 8 if k[0] == "h" else pl["mf"] + up

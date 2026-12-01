@@ -1939,7 +1939,8 @@ def _legacy_hf(xml, rid):
     return xml.replace("</worksheet>", tag + "</worksheet>")
 
 
-def _stamp_vml(n):
+def _stamp_vml(n, w=None, h=None):
+    w, h = w or STAMP_PT, h or STAMP_PT
     return (f'<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">'
             f'<o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="{900 + n}"/></o:shapelayout>'
             '<v:shapetype id="_x0000_t75" coordsize="21600,21600" o:spt="75" o:preferrelative="t" path="m@4@5l@4@11@9@11@9@5xe" filled="f" stroked="f">'
@@ -1947,7 +1948,7 @@ def _stamp_vml(n):
             '<v:f eqn="prod @2 1 2"/><v:f eqn="prod @3 21600 pixelWidth"/><v:f eqn="prod @3 21600 pixelHeight"/><v:f eqn="sum @0 0 1"/>'
             '<v:f eqn="prod @6 1 2"/><v:f eqn="prod @7 21600 pixelWidth"/><v:f eqn="sum @8 21600 0"/><v:f eqn="prod @7 21600 pixelHeight"/>'
             '<v:f eqn="sum @10 21600 0"/></v:formulas><v:path o:extrusionok="f" gradientshapeok="t" o:connecttype="rect"/><o:lock v:ext="edit" aspectratio="t"/></v:shapetype>'
-            f'<v:shape id="RF" o:spid="_x0000_s{(900 + n) * 1024 + 1}" type="#_x0000_t75" style="position:absolute;margin-left:0;margin-top:0;width:{STAMP_PT}pt;height:{STAMP_PT}pt;z-index:1">'
+            f'<v:shape id="RF" o:spid="_x0000_s{(900 + n) * 1024 + 1}" type="#_x0000_t75" style="position:absolute;margin-left:0;margin-top:0;width:{w:.1f}pt;height:{h:.1f}pt;z-index:1">'
             '<v:imagedata o:relid="rId1" o:title="Stamp"/><o:lock v:ext="edit" rotation="t"/></v:shape></xml>')
 
 

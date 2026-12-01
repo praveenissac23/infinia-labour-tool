@@ -5213,6 +5213,31 @@ try { if (!sessionStorage.getItem("infinia_token") && localStorage.getItem("infi
             </div>
           </div>
 
+          <!-- 01/12/2026: the INFINIA stamp on every page of every bill (one for the company) -->
+          <div class="card" id="stamp-card" style="display:none;">
+            <h2>Company stamp</h2>
+            <p style="font-size:12.5px; color:#666; margin:2px 0 10px; max-width:760px;">
+              The INFINIA stamp printed on every page of every bill - Preview, the bill as it will print, PDF, Excel, Print and Share -
+              bottom-right next to the signatures, never on a figure or text. Upload a PNG with a transparent background (600 pixels or more).</p>
+            <div style="display:flex; gap:18px; align-items:flex-start; flex-wrap:wrap;">
+              <div id="cst-box" style="width:150px; height:150px; border:1px dashed #ccc; border-radius:8px; display:flex; align-items:center; justify-content:center; background:#fafafa; font-size:12px; color:#999; text-align:center;">No stamp yet</div>
+              <div style="flex:1; min-width:260px;">
+                <div class="form-row" style="align-items:center; gap:10px; flex-wrap:wrap;">
+                  <input type="file" id="cst-file" accept="image/png,image/jpeg" style="width:290px;">
+                  <button class="btn btn-primary" onclick="uploadCompanyStamp()" id="cst-up">Upload</button>
+                  <button class="btn btn-gray" onclick="removeCompanyStamp()" id="cst-del" style="display:none;">Remove</button>
+                </div>
+                <div class="form-row" style="align-items:center; gap:10px; flex-wrap:wrap; margin-top:10px;">
+                  <label style="font-size:13px;">Size across <input type="number" id="cst-size" min="20" max="60" step="1" style="width:70px;"> mm</label>
+                  <label style="font-size:13px;">In from the right <input type="number" id="cst-right" min="-10" max="80" step="1" style="width:70px;"> mm</label>
+                  <label style="font-size:13px;">Up from the bottom <input type="number" id="cst-bottom" min="-10" max="80" step="1" style="width:70px;"> mm</label>
+                  <button class="btn btn-dark" onclick="saveStampPlace()">Save</button>
+                </div>
+                <div id="cst-state" style="font-size:12px; color:#888; margin-top:6px;"></div>
+              </div>
+            </div>
+          </div>
+
           <div class="card" id="signature-card" style="display:none;">
             <h2>Signature &amp; Stamp</h2>
             <p style="font-size:12.5px; color:#666; margin:2px 0 10px; max-width:760px;">
@@ -15967,8 +15992,8 @@ function applySettingsCards() {
   show("user-mgmt-card", hasRight("settings_logins"));
   show("pg-me-card", CURRENT_ROLE === "admin");      // my personal space: admins only
   const co = hasRight("settings_company");
-  show("signature-card", co); show("company-card", co);
-  if (co) { loadCompanySettings(); refreshSignatureState(); }
+  show("signature-card", co); show("company-card", co); show("stamp-card", co);
+  if (co) { loadCompanySettings(); refreshSignatureState(); loadCompanyStamp(); }
   if (typeof ctLoad === "function") ctLoad();
   if (typeof wtLoad === "function") wtLoad();
 }
@@ -16495,6 +16520,37 @@ async function uploadSignature(kind = "lpo", earlier = false) {
   } catch (e) {
     showStatus(where, "err", errText(e));
   }
+}
+
+// Settings > Company stamp (01/12/2026): one stamp, on every page of every bill
+function cstShow(s) {
+  const box = document.getElementById("cst-box"); if (!box) return;
+  box.innerHTML = s.present ? `<img src="data:image/png;base64,${s.png}" alt="Company stamp" style="max-width:140px;max-height:140px;">` : "No stamp yet";
+  document.getElementById("cst-del").style.display = s.present ? "" : "none";
+  document.getElementById("cst-up").textContent = s.present ? "Replace" : "Upload";
+  document.getElementById("cst-size").value = Math.round(s.size_mm);
+  document.getElementById("cst-right").value = Math.round(s.right_mm);
+  document.getElementById("cst-bottom").value = Math.round(s.bottom_mm);
+  document.getElementById("cst-state").textContent = s.present ? `On every page of every bill - uploaded by ${s.by || "?"} on ${fmtDateDMY(s.on)}, ${Math.round(s.size_mm)} mm across.` : "Bills print without a company stamp.";
+}
+function fmtDateDMY(iso) { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || ""); return m ? `${m[3]}/${m[2]}/${m[1]}` : (iso || ""); }
+async function loadCompanyStamp() { try { cstShow(await apiCall("/store/est/ipa/stamp/company")); } catch (e) { const el = document.getElementById("cst-state"); if (el) el.textContent = errText(e); } }
+async function uploadCompanyStamp() {
+  const f = document.getElementById("cst-file").files[0];
+  if (!f) { showStatus("settings-status", "warn", "Choose the stamp image first (PNG, transparent background)."); return; }
+  const fd = new FormData(); fd.append("file", f);
+  try { cstShow(await apiCall("/store/est/ipa/stamp/company", { method: "POST", body: fd })); document.getElementById("cst-file").value = ""; showStatus("settings-status", "ok", "Company stamp saved - every bill prints with it."); }
+  catch (e) { showStatus("settings-status", "err", errText(e)); }
+}
+async function saveStampPlace() {
+  const v = id => parseFloat(document.getElementById(id).value);
+  try { cstShow(await apiCall("/store/est/ipa/stamp/company", { method: "PATCH", body: JSON.stringify({ size_mm: v("cst-size"), right_mm: v("cst-right"), bottom_mm: v("cst-bottom") }), headers: { "Content-Type": "application/json" } })); showStatus("settings-status", "ok", "Stamp size and place saved - for every bill."); }
+  catch (e) { showStatus("settings-status", "err", errText(e)); }
+}
+async function removeCompanyStamp() {
+  if (!confirm("Take the company stamp off every bill?")) return;
+  try { cstShow(await apiCall("/store/est/ipa/stamp/company", { method: "DELETE" })); showStatus("settings-status", "ok", "Company stamp removed."); }
+  catch (e) { showStatus("settings-status", "err", errText(e)); }
 }
 
 async function runStoreReset() {

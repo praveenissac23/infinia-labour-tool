@@ -6,6 +6,7 @@ is today, last bill goes onto the previous payments to be completed when the mon
 month's Total % on each line (and anything else typed on the sheets - payments, authority fees); every formula is
 worked out as Excel does. The bill goes out as the same workbook (Excel), or printed / PDF.
 """
+import base64
 import io
 import json
 import os
@@ -1731,6 +1732,137 @@ def same_layout(a, b):
                 and one(ma, "bill_no") == one(mb, "bill_no") and one(ma, "issue_date") == one(mb, "issue_date"))
     except (KeyError, TypeError):
         return False
+
+
+# ---- the INFINIA company stamp on every page of every bill (01/12/2026) --------------------------------------------
+# One stamp for the whole company, uploaded in Settings > Company stamp (an admin can replace it, and set its size and
+# place once for every bill). Added on top of each printed page - Preview, "the bill as it will print", PDF, Excel,
+# Print, Share - never in the bill's figures or its Undo.
+STAMP_KEY, STAMP_POS_KEY = "est_company_stamp", "est_company_stamp_pos"
+STAMP_DEFAULT = {"size_mm": 38.0, "right_mm": 0.0, "bottom_mm": 0.0}
+_STAMP_CACHE = {}
+
+
+def company_stamp(db):
+    """The stamp as the bill pages draw it: {"data": base64 PNG, "ext", "w", "h" (pixels), "size_mm", "right_mm",
+    "bottom_mm"}; None when none is uploaded."""
+    row = db.query(models.Setting).filter(models.Setting.key == STAMP_KEY).first()
+    if not row or not row.value:
+        return None
+    pos = db.query(models.Setting).filter(models.Setting.key == STAMP_POS_KEY).first()
+    tag = (len(row.value), row.value[-40:], pos.value if pos else "")
+    hit = _STAMP_CACHE.get("v")
+    if hit and hit[0] == tag:
+        return hit[1]
+    try:
+        meta = json.loads(row.value)
+        place = dict(STAMP_DEFAULT)
+        if pos and pos.value:
+            place.update({k: float(v) for k, v in json.loads(pos.value).items() if k in STAMP_DEFAULT})
+        st = {"data": meta["png"], "ext": "png", "w": meta["w"], "h": meta["h"], "by": meta.get("by", ""), "on": meta.get("on", ""), **place}
+    except (ValueError, KeyError, TypeError):
+        return None
+    _STAMP_CACHE["v"] = (tag, st)
+    return st
+
+
+def stamped(db, model):
+    """The bill's model with the company stamp on every printed page (a copy - the kept model is not changed). The
+    consultant's own stamp in the template stays where he put it."""
+    st = company_stamp(db)
+    if not st:
+        return model
+    m = dict(model)
+    m["_company_stamp"] = st
+    sheets = []
+    for sh in model["sheets"]:
+        if sh.get("images"):
+            sh = dict(sh)
+            sh["images"] = [dict(im, _stamp=False) for im in sh["images"]]   # drawn where they are
+        sheets.append(sh)
+    m["sheets"] = sheets
+    return m
+
+
+@router.get("/store/est/ipa/stamp/company")
+def get_company_stamp(db: Session = Depends(get_db), user: models.User = E.VIEW):
+    st = company_stamp(db)
+    if not st:
+        return {"present": False, **STAMP_DEFAULT}
+    return {"present": True, "png": st["data"], "w": st["w"], "h": st["h"], "by": st["by"], "on": st["on"],
+            **{k: st[k] for k in STAMP_DEFAULT}}
+
+
+@router.post("/store/est/ipa/stamp/company")
+async def upload_company_stamp(file: UploadFile = File(...), db: Session = Depends(get_db),
+                               user: models.User = Depends(E.M.require_screen("settings_company"))):
+    """Settings > Company stamp: the INFINIA stamp (PNG with a transparent background, high resolution)."""
+    raw = await file.read()
+    if len(raw) > 8 * 1024 * 1024:
+        raise HTTPException(400, "The stamp image is too big (8 MB at most).")
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(raw))
+        im.load()
+        im = im.convert("RGBA")
+    except Exception:
+        raise HTTPException(400, "That is not an image - upload the stamp as a PNG (transparent background) or JPG.")
+    if max(im.size) < 200:
+        raise HTTPException(400, f"The stamp is only {im.size[0]} x {im.size[1]} pixels - it would print blurred. Upload a larger one (600 pixels or more).")
+    bbox = im.getchannel("A").getbbox()                     # the empty border round it taken off
+    if bbox:
+        im = im.crop(bbox)
+    if max(im.size) > 1200:
+        k = 1200 / max(im.size)
+        im = im.resize((max(1, round(im.size[0] * k)), max(1, round(im.size[1] * k))), Image.LANCZOS)
+    buf = io.BytesIO(); im.save(buf, "PNG", optimize=True)
+    meta = {"png": base64.b64encode(buf.getvalue()).decode(), "w": im.size[0], "h": im.size[1],
+            "by": user.full_name or user.username, "on": E.today().isoformat()}
+    row = db.query(models.Setting).filter(models.Setting.key == STAMP_KEY).first()
+    if row:
+        row.value = json.dumps(meta)
+    else:
+        db.add(models.Setting(key=STAMP_KEY, value=json.dumps(meta)))
+    db.commit()
+    _STAMP_CACHE.clear(); _EXP_CACHE.clear()
+    E.M.log_action(db, user.id, "est_company_stamp", f"company stamp {'replaced' if row else 'uploaded'} ({im.size[0]} x {im.size[1]} px) - on every page of every bill")
+    return get_company_stamp(db, user)
+
+
+@router.patch("/store/est/ipa/stamp/company")
+def place_company_stamp(payload: dict = Body(...), db: Session = Depends(get_db),
+                        user: models.User = Depends(E.M.require_screen("settings_company"))):
+    """Its size (mm across) and place (mm in from the bottom-right), once for every bill."""
+    place = dict(STAMP_DEFAULT)
+    row = db.query(models.Setting).filter(models.Setting.key == STAMP_POS_KEY).first()
+    if row and row.value:
+        place.update(json.loads(row.value))
+    try:
+        if "size_mm" in payload:
+            place["size_mm"] = min(60.0, max(20.0, float(payload["size_mm"])))
+        for k in ("right_mm", "bottom_mm"):
+            if k in payload:
+                place[k] = min(80.0, max(-10.0, float(payload[k])))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Size and place are in millimetres.")
+    if row:
+        row.value = json.dumps(place)
+    else:
+        db.add(models.Setting(key=STAMP_POS_KEY, value=json.dumps(place)))
+    db.commit()
+    _STAMP_CACHE.clear(); _EXP_CACHE.clear()
+    E.M.log_action(db, user.id, "est_company_stamp", f"company stamp: {place['size_mm']:.0f} mm across, {place['right_mm']:.0f} mm in from the right, "
+                   f"{place['bottom_mm']:.0f} mm up from the bottom")
+    return get_company_stamp(db, user)
+
+
+@router.delete("/store/est/ipa/stamp/company")
+def delete_company_stamp(db: Session = Depends(get_db), user: models.User = Depends(E.M.require_screen("settings_company"))):
+    db.query(models.Setting).filter(models.Setting.key == STAMP_KEY).delete()
+    db.commit()
+    _STAMP_CACHE.clear(); _EXP_CACHE.clear()
+    E.M.log_action(db, user.id, "est_company_stamp", "company stamp taken off - bills print without it")
+    return {"present": False, **STAMP_DEFAULT}
 
 
 def mapped_cells(model):
@@ -3823,6 +3955,7 @@ def export_bill(bid: int, token: str, format: str = "preview", embed: int = 0, d
     model = dict(model, _title=title, _bill=" - ".join(x for x in (code, pn, f"Interim Bill {label}") if x))   # the footer of every page
     if b.status == RETURNED:                               # rejected and returned: still printable, never to be issued
         model["_watermark"] = "RETURNED – NOT FOR ISSUE"
+    model = stamped(db, model)                             # the INFINIA stamp on every page (Settings > Company stamp)
     if format == "excel":
         # built from the same bill, sheets and pages as the PDF (9 Nov 2026) - and checked before it goes out
         import est_bills_xlsx as BX

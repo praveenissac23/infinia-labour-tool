@@ -10,6 +10,7 @@ figures, styles, merged cells, row heights, pictures and signatures, with the sa
 real Excel formula with the bill's own figure saved beside it, and the file tells Excel the figures are already
 worked out - so it opens showing exactly the PDF's figures. A formula that would point at something not in the file
 (a sheet that is not printed, another workbook, a named range) is written as its figure instead."""
+import base64
 import io
 import re
 import zipfile
@@ -283,17 +284,20 @@ def render_xlsx(model, values, title, inputs=None, fname=""):
         if model.get("_watermark"):                       # a returned bill: not for issue, on every page
             ws.oddHeader.center.text, ws.oddHeader.center.size, ws.oddHeader.center.color = model["_watermark"], 16, "C0392B"
             ws.oddHeader.center.font = "Arial,Bold"
-        if s["name"] in stamps:
-            stamp_on.append(si + 1)
+        if (model.get("_company_stamp") and si < len(sheets)) or s["name"] in stamps:
+            stamp_on.append(si + 1)                     # the INFINIA stamp (Settings) on every printed sheet
         ws.sheet_view.showGridLines = False
         ws.sheet_view.view = "pageBreakPreview" if False else "normal"
     buf = io.BytesIO()
     wb.save(buf)
-    data = _finish(buf.getvalue(), cached, stamps and BE._stamp_png(next(iter(stamps.values()))), stamp_on, bool(model.get("precision_shown")))
+    cst = model.get("_company_stamp")
+    import base64 as _b64
+    png = _b64.b64decode(cst["data"]) if cst else (stamps and BE._stamp_png(next(iter(stamps.values()))))
+    data = _finish(buf.getvalue(), cached, png, stamp_on, bool(model.get("precision_shown")), BR.company_stamp_size(model) if cst else None)
     return data
 
 
-def _finish(data, cached, stamp_png, stamp_on, precision_shown):
+def _finish(data, cached, stamp_png, stamp_on, precision_shown, stamp_size=None):
     """The figures beside every formula, Excel told they are worked out already, and the stamp in the footer."""
     zin = zipfile.ZipFile(io.BytesIO(data))
     out = io.BytesIO()
@@ -344,7 +348,7 @@ def _finish(data, cached, stamp_png, stamp_on, precision_shown):
         rp = f"xl/worksheets/_rels/sheet{n}.xml.rels"
         if rp not in names:
             zout.writestr(rp, BE._add_rel(None, "rIdInfStampHF", BE.VML_REL, f"../drawings/vmlDrawingInfStamp{n}.vml"))
-        zout.writestr(f"xl/drawings/vmlDrawingInfStamp{n}.vml", BE._stamp_vml(n))
+        zout.writestr(f"xl/drawings/vmlDrawingInfStamp{n}.vml", BE._stamp_vml(n, *(stamp_size or ())))
         zout.writestr(f"xl/drawings/_rels/vmlDrawingInfStamp{n}.vml.rels", BE._add_rel(None, "rId1", BE.IMG_REL, "../media/infstamp.png"))
     if stamp_on and stamp_png:
         zout.writestr("xl/media/infstamp.png", stamp_png)
