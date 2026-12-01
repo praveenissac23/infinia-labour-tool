@@ -27,7 +27,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await p.screenshot({ path: SH + 'a2_fees_question.png' });
   await p.click('#m-save'); await sleep(2500);
   const txt = await p.textContent('#est-main, body');
-  ck('it shows as the "Primary template", in use, with the file\'s figures for IPA 1, Open and Replace', /Primary template/.test(txt) && /in use/.test(txt) && /the file's figures/.test(txt) && !(await p.$('[data-fmdel]')));
+  ck('it shows as the "Primary template", in use, with the file\'s figures for IPA 1, Open and Replace', /Primary template/.test(txt) && /in use/.test(txt) && /the file's figures/.test(txt) && !!(await p.$('[data-fmdel]')));   // no bill on it yet: it can be deleted
   ck('...and not under "Previous bills (uploaded)"', !/Previous bills \(uploaded\)/.test(txt));
   ck('...Upload bill format gives way to Replace on the card', !(await p.$('#ipa-up')) && !!(await p.$('[data-tplrep]')));
   await p.screenshot({ path: SH + 'b_tab.png' });
