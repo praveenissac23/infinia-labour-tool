@@ -139,6 +139,36 @@ b6 = new(p6)
 ck("3 figures as IPA 1 from a file with earlier payments: IPA 1 has none (Previous 0), and the difference with the file is said",
    pays(b6) == [] and all((l["prev"] or 0) == 0 for l in lines(b6)) and "the file says" in WARN[p6], (pays(b6), WARN[p6]))
 
+# ---- the question not answered: held out, asked again on the card, no IPA 1 until answered ----------------------
+p7 = project("931")
+u7 = upload(p7, T, "template_ipa1")                          # the box closed without an answer
+l7 = c.get(f"/store/est/ipa/list?project_id={p7}", headers=H).json()
+ck("unanswered: the Primary template card says 1 authority payment is held out (520.00)",
+   [x["amount"] for x in l7["formats"][0]["held_fees"]] == [520], l7["formats"][0].get("held_fees"))
+r = c.post("/store/est/ipa/new", headers=H, json={"project_id": p7})
+ck("...+ New bill asks for the answer first (nothing lost silently)", r.status_code == 400 and "add to IPA 1?" in r.json()["detail"], r.text)
+# replaced before IPA 1: what was held out still goes on IPA 1 with its answer
+c.post(f"/store/est/ipa/format/{u7['id']}/fees", headers=H, json={"add": True})
+u7b = upload(p7, T, "template_ipa1", replaces=u7["id"])
+b7 = new(p7)
+ck("replaced before IPA 1: the payment answered Yes still goes on IPA 1 (it was never on a bill)",
+   [x["desc"]["value"] for x in b7["fees"][0]["rows"] if x["desc"]["value"]] == ["Change Contractor Fee"] and b7["fees"][0]["total"] == 520, b7["fees"][0]["rows"])
+
+# ---- previous payments named any way are emptied on IPA 1; the advance (or mobilisation) payment stays ------------
+import openpyxl as _ox
+T2 = "/tmp/claude-0/bills/ipa01-925-pays.xlsx"
+_wb = _ox.load_workbook(T); _a = _wb["APP A"]
+_a["B5"] = "Mobilisation Payment 10%"
+_a["B7"], _a["E7"] = 1, 30000                                # a bill named by its number only
+_a["B8"], _a["E8"] = "PC-02", 20000
+_wb.save(T2)
+p8 = project("932")
+upload(p8, T2, "template", fees=False)
+b8 = new(p8)
+rows8 = [(x["desc"]["value"], x["amount"]["value"]) for x in b8["payments"][0]["rows"] if x["desc"]["value"] not in (None, "") or x["amount"]["value"] not in (None, "")]
+ck("IPA 1: earlier bills named '1' or 'PC-02' are emptied too; the mobilisation (advance) payment and the table's label stay",
+   rows8 == [("Mobilisation Payment 10%", 50000), ("Previous Payments", None)], rows8)
+
 # ---- 4: bills from before the app, plus a template ---------------------------------------------------------------
 p3 = project("927")
 upload(p3, T, "template", fees=False)

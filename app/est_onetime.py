@@ -273,6 +273,8 @@ def template_bill1(SessionLocal, cases=None):
             except Exception as e:
                 db.rollback()
                 EB._MODEL_CACHE.pop(fid, None); EB._LIST_CACHE.pop(fid, None)   # the template as it is in the database
+                for k_ in [k_ for k_ in EB._EXP_CACHE if k_[0] == fid]:
+                    EB._EXP_CACHE.pop(k_, None)
                 retry = True
                 review.append(f"Project {code} bill {b.label or b.seq}: NOT changed ({type(e).__name__}: {e}) - tried again at the next start")
                 continue

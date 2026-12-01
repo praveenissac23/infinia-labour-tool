@@ -2147,18 +2147,20 @@ def first_bill(model, figures, today=None):
     if mp.get("issue_date"):
         d = mp["issue_date"]
         put(d["sheet"], d["r"], d["c"], date_input(model, today or _dt.date.today()))
-    # no previous payments on the first bill: the lines that name a bill ("Payment Application No 2", "IPA 3") are
-    # emptied (their own Sl No too). The advance payment received is not a bill: it stays - the consultant's
-    # "Less: Advance Recovery" is worked out from it (925: 'APP A'!E5 x the % done)
+    # no previous payments on the first bill: every line emptied (its own Sl No too) - except the advance payment
+    # received (advance / mobilisation / down payment), which is not a bill: the consultant's "Less: Advance Recovery"
+    # is worked out from it (925: 'APP A'!E5 x the % done) - and the table's own labels ("Previous Payments")
     for p in mp.get("payments", []):
         sh = p["sheet"]
         cols = p["cols"]
         cs = sorted(set(c for c in cols.values() if c) | ({1} if isinstance(cellv(sh, p["head_row"] + 1, 1), (int, float)) else set()))
         for r in range(p["head_row"] + 1, p["total_row"]):
             dv = cellv(sh, r, cols["desc"])
-            if not (isinstance(dv, str) and re.search(r"(payment|ipa|ipc|bill|certificate|application)", dv, re.I)
-                    and bill_num_match(strip_rev(dv)) and not re.search(r"advance", dv, re.I)):
-                continue
+            if isinstance(dv, str) and re.search(r"advance|mobili[sz]ation|down\s*payment", dv, re.I):
+                continue                                    # the advance received: kept
+            av = cellv(sh, r, cols["amount"]) if cols.get("amount") else None
+            if isinstance(dv, str) and re.search(r"[A-Za-z]", dv) and not re.search(r"\d", dv) and av in (None, "", "-"):
+                continue                                    # a label of the table ("Previous Payments"): kept
             for c in cs:
                 if cellv(sh, r, c) not in (None, ""):
                     put(sh, r, c, "")

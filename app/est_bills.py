@@ -149,9 +149,9 @@ def _model(fmt):
             try:                                          # read before the latest reading rules: read the kept workbook again,
                 was = hit
                 hit = BE.read_format(fmt.data, fmt.filename or "")
-                if is_template(fmt):                      # a template holds no authority payments, read again or not
+                if is_template(fmt) and "moved_fees" in was:   # a template holds no authority payments, read again or not
                     BE.fees_out(hit)
-                    for k_ in ("moved_fees", "moved_fees_add"):
+                    for k_ in ("moved_fees", "moved_fees_add", "file_total"):
                         if k_ in was:
                             hit[k_] = was[k_]
                 from sqlalchemy.orm import object_session   # and keep it, so this happens once - not on every visit
@@ -1625,7 +1625,8 @@ def list_bills(project_id: int, db: Session = Depends(get_db), user: models.User
                 full = {}
             m = {"sheets": [{"name": x["name"], "visible": x["visible"]} for x in full.get("sheets", [])],
                  "map": {k: full.get("map", {}).get(k) for k in ("progress", "bill_no", "issue_date", "total_due")},
-                 "no": _fmt_no(full, f.filename)}
+                 "no": _fmt_no(full, f.filename),
+                 "held": full.get("moved_fees") if full.get("moved_fees_add") is None else []}
             if f.id not in _RECHECK and full.get("sheets") and not full.get("precision_shown") and _check_short(f):
                 again = BE.recover_precision_shown(full)    # the count as the bills from it are now worked out
                 if again:
@@ -1640,7 +1641,10 @@ def list_bills(project_id: int, db: Session = Depends(get_db), user: models.User
                       "lines": sum(len(t["lines"]) for t in mp.get("progress", [])), "bill_no": bool(mp.get("bill_no")),
                       "issue_date": bool(mp.get("issue_date")), "total_due": bool(mp.get("total_due")),
                       "bills": sum(1 for b in bills if b.format_id == f.id), "role": f.role or "previous",
-                      "template": is_template(f), "issued": sum(1 for b in bills if b.format_id == f.id and b.status not in OPEN_STATUS)})
+                      "template": is_template(f),
+                      "held_fees": ([] if any(b.format_id == f.id for b in bills) else
+                                    (m.get("held") if "held" in m else (m.get("moved_fees") if m.get("moved_fees_add") is None else [])) or []),
+                      "issued": sum(1 for b in bills if b.format_id == f.id and b.status not in OPEN_STATUS)})
     # The latest bill from before the app = the uploaded bill with the highest bill no.; templates are never bills
     cur = {}
     for x in out_f:
@@ -2047,6 +2051,10 @@ async def upload_format(project_id: int = Form(...), name: str = Form(""), file:
             "detail": f"{n} of {chk['formulas']} formulas in this workbook {'does' if n == 1 else 'do'} not give Excel's own figure here - bills made from it could be wrong.",
             "different": chk["different"][:10], "formulas": chk["formulas"], "same": chk["same"], "mismatch": chk["mismatch"]})
     fees_found = []
+    carry_fees = None
+    if old_t is not None and not db.query(EstBill).filter(EstBill.format_id == old_t.id).count():
+        om_ = _model(old_t)                          # no bill yet: what was held out of it is still to go on IPA 1
+        carry_fees = (om_.get("moved_fees") or [], om_.get("moved_fees_add"))
     if role.startswith("template"):
         # 01/12/2026: the template holds no authority payments - APP B's lines taken out (its layout, formulas and
         # total row stay). The lines found go on IPA 1 only when the person says so; never again on a Replace.
@@ -2055,7 +2063,9 @@ async def upload_format(project_id: int = Form(...), name: str = Form(""), file:
             model["file_total"] = BE.calculate(model, {}).get(t0["sheet"], {}).get(f"{t0['r']},{t0['c']}")
         fees_found = BE.fees_out(model)
         model["moved_fees"] = [] if old_t is not None else fees_found
-        model["moved_fees_add"] = False
+        model["moved_fees_add"] = None if fees_found and old_t is None else False     # None: not answered yet
+        if carry_fees and carry_fees[0]:
+            model["moved_fees"], model["moved_fees_add"] = carry_fees
     f = EstBillFormat(project_id=project_id, contract_id=cid, name=(name or "").strip()[:120] or re.sub(r"\.xlsx?$", "", file.filename or "Bill format", flags=re.I)[:120],
                       filename=(file.filename or "")[:200], data=data, model=json.dumps(model), checked=json.dumps(chk), created_by=user.id,
                       role=role)
@@ -2178,6 +2188,11 @@ def new_bill(payload: dict = Body(...), db: Session = Depends(get_db), user: mod
     prev_inputs = _inputs(last) if last else {}
     model = _bill_model(fmt, prev_inputs)
     if last is None and is_template(fmt):
+        fm0 = _model(fmt)
+        if fm0.get("moved_fees") and fm0.get("moved_fees_add") is None:
+            n_ = len(fm0["moved_fees"])
+            raise HTTPException(400, f"First answer on the Primary template: {n_} authority payment{'s' if n_ > 1 else ''} found "
+                                     f"({sum(x['amount'] for x in fm0['moved_fees'] if isinstance(x.get('amount'), (int, float))):,.2f}) - add to IPA 1?")
         # IPA 1 from the bill format (template): every Previous is 0; the template's figures are this bill's only
         # when the person said so on uploading
         inputs = BE.first_bill(model, fmt.role == "template_ipa1", E.today())
@@ -2222,7 +2237,9 @@ def new_bill(payload: dict = Body(...), db: Session = Depends(get_db), user: mod
     if first_from is not None:                    # IPA 1 checked against what the person said on uploading
         if first_from.role == "template_ipa1":
             fm_ = _model(first_from)
-            own = fm_.get("file_total")
+            t_ = fm_["map"].get("total_due") or {}
+            own = fm_["file_total"] if "file_total" in fm_ else (
+                BE.calculate(fm_, {}).get(t_.get("sheet"), {}).get(f"{t_.get('r')},{t_.get('c')}") if t_ else None)
             if isinstance(own, (int, float)) and not fm_.get("moved_fees_add"):     # its fees left off IPA 1 on purpose
                 own -= sum(x["amount"] for x in fm_.get("moved_fees") or [] if isinstance(x.get("amount"), (int, float)))
             if isinstance(own, (int, float)) and abs((b.total_due or 0) - own) > 0.005:

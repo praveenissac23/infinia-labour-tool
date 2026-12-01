@@ -52,6 +52,7 @@ SECTIONS["bills.ipa"] = async el => {
   $$("[data-fmmove]", el).forEach(x => x.onchange = async () => { try { await PATCH(`/store/est/ipa/format/${x.dataset.fmmove}`, { contract_id: +x.value }); await reload(); toast(`Moved to ${ctrName(x.value)}`); } catch (e) { fail(e); } });
   const up = $("#ipa-up", el); if (up) up.onclick = () => uploadFormat();
   $("#ipa-upprev", el).onclick = uploadPrevious;
+  $$("[data-feeask]", el).forEach(b => b.onclick = e => { e.stopPropagation(); const f = tpls.find(x => x.id === +b.dataset.feeask); askFees(f.id, f.held_fees); });
   $$("[data-tplrep]", el).forEach(b => b.onclick = e => { e.stopPropagation(); uploadFormat(tpls.find(f => f.id === +b.dataset.tplrep)); });
   const nb = $("#ipa-new", el); if (nb) nb.onclick = newBill;
   $$("[data-ipa]", el).forEach(r => r.onclick = e => { if (e.target.closest("[data-ipadel]")) return; openBill(+r.dataset.ipa); });
@@ -78,7 +79,7 @@ function tplCard(tpls, K) {
     <div class="tw"><table class="t"><thead><tr><th>File</th><th>Sheets</th><th>IPA 1</th><th>Uploaded</th><th></th></tr></thead><tbody>
     ${list.map(f => `<tr class="rowc" data-fmview="${f.id}" title="Open to read"><td><b>${esc(f.filename)}</b> ${f.role === "template_old" ? `<span class="small muted">· replaced - kept for the ${f.issued} bill${f.issued === 1 ? "" : "s"} issued on it</span>` : `<span class="small" style="color:#1E7B45;font-weight:700">· in use</span>`}</td>
       <td class="small" title="${esc(f.sheets.join(", "))}">${f.sheets.length} sheets</td><td class="small">${f.role === "template_ipa1" ? "the file's figures" : "starts empty"}</td>
-      <td class="small muted">${esc(f.by)} · ${dt(f.on)}</td>
+      <td class="small muted">${esc(f.by)} · ${dt(f.on)}${(f.held_fees || []).length ? `<div class="small" style="color:#B3261E;font-weight:700;margin-top:4px">${f.held_fees.length} authority payment${f.held_fees.length === 1 ? "" : "s"} held out (${money(f.held_fees.reduce((n, x) => n + (typeof x.amount === "number" ? x.amount : 0), 0), false)}) - add to IPA 1? <button class="btn btn-ghost btn-sm" data-feeask="${f.id}">Answer</button></div>` : ""}</td>
       <td class="r nowrap"><button class="btn btn-ghost btn-sm" data-fmview="${f.id}">Open</button>${f.role === "template_old" ? "" : ` <button class="btn btn-ghost btn-sm" data-tplrep="${f.id}">Replace</button>`}</td></tr>`).join("")}
     </tbody></table></div></div>`;
 }
