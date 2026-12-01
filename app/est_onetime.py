@@ -333,6 +333,8 @@ def template_fees_strip(SessionLocal):
                 db.rollback()
                 for c_ in (EB._MODEL_CACHE, EB._LIST_CACHE):
                     c_.pop(fid, None)
+                for k_ in [k_ for k_ in EB._EXP_CACHE if k_[0] == fid]:
+                    EB._EXP_CACHE.pop(k_, None)
                 retry = True
                 notes.append(f"Project {code}: template {f.filename} NOT changed ({type(e).__name__}: {e})")
         if retry:
@@ -345,6 +347,11 @@ def template_fees_strip(SessionLocal):
             print("Template fees: " + x)
     except Exception as e:
         db.rollback()
+        try:
+            import est_bills as EB
+            EB._MODEL_CACHE.clear(); EB._LIST_CACHE.clear(); EB._EXP_CACHE.clear()
+        except Exception:
+            pass
         _note(db, f"Authority payments out of the templates NOT done (nothing changed): {type(e).__name__}: {e}")
     finally:
         db.close()

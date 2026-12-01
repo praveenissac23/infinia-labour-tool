@@ -257,6 +257,7 @@ for k in [k for k in i9.get("APP B", {}) if _re.match(r"^\d+,\d+$", k)]:
 x9.inputs = json.dumps(i9); x9.status = "Awaiting approval"; db.commit()
 b9 = c.get(f"/store/est/ipa/bill/{x9.id}", headers=H).json()
 due9 = b9["total_due"]
+db.expire_all(); t9 = db.get(EB.EstBill, x9.id).updated_at
 ck("set-up: the old IPA 1 shows the 520 from the template", b9["fees"][0]["total"] == 520 and abs(due9 - FILE_TOTAL) < 0.005, (b9["fees"][0]["total"], due9))
 db.query(models.Setting).filter(models.Setting.key == "est_onetime_template_strip_20261201").delete(); db.commit()
 est_onetime.template_fees_strip(database.SessionLocal)
@@ -267,6 +268,8 @@ ck("the template no longer holds the authority payment (APP B total 0 when opene
 ck("...the bill Awaiting approval shows and totals exactly as before (its 520 kept as its own)",
    abs(b9b["total_due"] - due9) < 0.005 and b9b["fees"][0]["total"] == 520 and [x["desc"]["value"] for x in b9b["fees"][0]["rows"] if x["desc"]["value"]] == ["Change Contractor Fee"]
    and db.get(EB.EstBill, x9.id).status == "Awaiting approval", (b9b["total_due"], b9b["fees"][0]))
+db.expire_all()
+ck("...its updated date did not move (nothing on it changed)", db.get(EB.EstBill, x9.id).updated_at == t9, (t9, db.get(EB.EstBill, x9.id).updated_at))
 ck("...written in the activity log", any("933" in (a.details or "") and "taken out of the primary template" in a.details
                                          for a in db.query(models.AuditLog).filter(models.AuditLog.action == "est_bill_template_fix").all()))
 

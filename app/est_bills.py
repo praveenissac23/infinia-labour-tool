@@ -1786,11 +1786,13 @@ def template_fees_out(db, fmt):
     m["moved_fees"], m["moved_fees_add"] = [], False          # already on the bills they belong to - never added again
     kept = []
     for b in bills:
+        was_t = b.updated_at                                  # nothing on the bill changed: its date stays
         inp = before[b.id][1]
         for sh, cs in cells.items():
             for k, v in cs.items():
                 inp.setdefault(sh, {}).setdefault(k, v)       # the bill's own cell, as it showed it
         b.inputs = json.dumps(inp)
+        b.updated_at = was_t
     fmt.model = json.dumps(m)
     for c_ in (_MODEL_CACHE, _LIST_CACHE):
         c_.pop(fmt.id, None)
@@ -1802,6 +1804,8 @@ def template_fees_out(db, fmt):
         due = BE.calculate(model, inp)
         td = model["map"].get("total_due") or {}
         now = due.get(td.get("sheet"), {}).get(f"{td.get('r')},{td.get('c')}") if td else b.total_due
+        if isinstance(b.total_due, (int, float)) and not isinstance(now, (int, float)):
+            raise ValueError(f"bill {b.label or b.seq}: its total could not be worked out again")
         if isinstance(now, (int, float)) and isinstance(b.total_due, (int, float)) and abs(now - b.total_due) > 0.005:
             raise ValueError(f"bill {b.label or b.seq} would move from {b.total_due:,.2f} to {now:,.2f}")
         kept.append((b.label or str(b.seq), b.total_due))
