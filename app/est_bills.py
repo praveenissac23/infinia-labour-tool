@@ -147,7 +147,13 @@ def _model(fmt):
         hit = json.loads(fmt.model or "{}")
         if hit.get("sheets") and hit.get("mv") != BE.MODEL_VERSION and fmt.data:
             try:                                          # read before the latest reading rules: read the kept workbook again,
+                was = hit
                 hit = BE.read_format(fmt.data, fmt.filename or "")
+                if is_template(fmt):                      # a template holds no authority payments, read again or not
+                    BE.fees_out(hit)
+                    for k_ in ("moved_fees", "moved_fees_add"):
+                        if k_ in was:
+                            hit[k_] = was[k_]
                 from sqlalchemy.orm import object_session   # and keep it, so this happens once - not on every visit
                 ses = object_session(fmt)
                 if ses is not None:
@@ -1753,6 +1759,22 @@ def redo_first_bill(db, fmt, b, user_id=None):
     if b.status not in OPEN_STATUS:
         raise ValueError(f"bill {b.label} is {b.status} - not changed")
     old = _inputs(b)
+    # the template holds no authority payments: its APP B lines taken out and put on IPA 1 as this bill's
+    total_file = None
+    m0 = json.loads(json.dumps(_model(fmt)))
+    t_ = m0["map"].get("total_due") or {}
+    if t_:
+        total_file = BE.calculate(m0, {}).get(t_["sheet"], {}).get(f"{t_['r']},{t_['c']}")
+    if "moved_fees" not in m0:
+        m0["file_total"] = total_file
+        m0["moved_fees"] = BE.fees_out(m0)
+        m0["moved_fees_add"] = True
+    fmt.role = "template_ipa1"
+    fmt.model = json.dumps(m0)
+    for c_ in (_MODEL_CACHE, _LIST_CACHE):
+        c_.pop(fmt.id, None)
+    for k_ in [k_ for k_ in _EXP_CACHE if k_[0] == fmt.id]:
+        _EXP_CACHE.pop(k_, None)
     model = _model(fmt)
     keep = mapped_cells(model)
     issue = b.issue_date or E.today()
@@ -1773,8 +1795,7 @@ def redo_first_bill(db, fmt, b, user_id=None):
     model = _bill_model(fmt, new)
     new = BE.without_contract_value(model, new)
     new, values = _calc(model, new)
-    want = (model["map"].get("total_due") or {})
-    own = BE.calculate(_model(fmt), {}).get(want.get("sheet"), {}).get(f"{want.get('r')},{want.get('c')}") if want else None
+    own = total_file                                  # the file's own total, as uploaded (its fees in it)
     b_due0 = b.total_due
     b.inputs = json.dumps(new)
     if user_id:
@@ -1782,7 +1803,6 @@ def redo_first_bill(db, fmt, b, user_id=None):
     _save_totals(b, model, values)
     if isinstance(own, (int, float)) and abs((b.total_due or 0) - own) > 0.005:
         raise ValueError(f"IPA 1 would total {b.total_due:,.2f}, the workbook {own:,.2f}")
-    fmt.role = "template_ipa1"
     return b_due0, b.total_due, old
 
 
@@ -2026,6 +2046,16 @@ async def upload_format(project_id: int = Form(...), name: str = Form(""), file:
         return JSONResponse(status_code=409, content={
             "detail": f"{n} of {chk['formulas']} formulas in this workbook {'does' if n == 1 else 'do'} not give Excel's own figure here - bills made from it could be wrong.",
             "different": chk["different"][:10], "formulas": chk["formulas"], "same": chk["same"], "mismatch": chk["mismatch"]})
+    fees_found = []
+    if role.startswith("template"):
+        # 01/12/2026: the template holds no authority payments - APP B's lines taken out (its layout, formulas and
+        # total row stay). The lines found go on IPA 1 only when the person says so; never again on a Replace.
+        t0 = model["map"].get("total_due") or {}
+        if t0:                                       # the file's own total, as uploaded (its fees in it)
+            model["file_total"] = BE.calculate(model, {}).get(t0["sheet"], {}).get(f"{t0['r']},{t0['c']}")
+        fees_found = BE.fees_out(model)
+        model["moved_fees"] = [] if old_t is not None else fees_found
+        model["moved_fees_add"] = False
     f = EstBillFormat(project_id=project_id, contract_id=cid, name=(name or "").strip()[:120] or re.sub(r"\.xlsx?$", "", file.filename or "Bill format", flags=re.I)[:120],
                       filename=(file.filename or "")[:200], data=data, model=json.dumps(model), checked=json.dumps(chk), created_by=user.id,
                       role=role)
@@ -2060,10 +2090,33 @@ async def upload_format(project_id: int = Form(...), name: str = Form(""), file:
             "previous": "previous bill", "": "bill workbook"}[role]
     E.M.log_action(db, user.id, "est_bill_format", f"project #{project_id}: {what} {f.filename} ({chk['same']}/{chk['formulas']} formulas as Excel)"
                    + (f" - replaces {old_t.filename}" if old_t is not None else ""))
-    return {"id": f.id, "role": role, "kept_old_layout": kept, "layout_changed": old_t is not None and not fits, "formulas": chk["formulas"], "same": chk["same"], "different": chk["different"][:10],
+    return {"id": f.id, "role": role, "kept_old_layout": kept, "fees_found": [] if old_t is not None else fees_found, "layout_changed": old_t is not None and not fits, "formulas": chk["formulas"], "same": chk["same"], "different": chk["different"][:10],
             "lines": sum(len(t["lines"]) for t in mp["progress"]), "sheets": [t["sheet"] for t in mp["progress"]],
             "bill_no": bool(mp.get("bill_no")), "issue_date": bool(mp.get("issue_date")), "total_due": bool(mp.get("total_due")),
             "payments": bool(mp.get("payments"))}
+
+
+@router.post("/store/est/ipa/format/{fid}/fees")
+def template_fees(fid: int, payload: dict = Body(...), db: Session = Depends(get_db), user: models.User = E.VIEW):
+    """The answer to "1 authority payment found (520.00). Add it to IPA 1?" (01/12/2026): {"add": true|false}. The
+    lines were taken out of the template on uploading; they go on IPA 1 as this bill's when the answer is yes."""
+    f = _get(db, EstBillFormat, fid)
+    if not is_template(f):
+        raise HTTPException(400, "That is not a bill format (template).")
+    m = json.loads(f.model or "{}")
+    if db.query(EstBill).filter(EstBill.format_id == fid).count():
+        raise HTTPException(400, "IPA 1 is made already - type the authority payment on its Authority fees step.")
+    m["moved_fees_add"] = bool(payload.get("add"))
+    f.model = json.dumps(m)
+    db.commit()
+    _MODEL_CACHE.pop(fid, None); _LIST_CACHE.pop(fid, None)
+    for k in [k for k in _EXP_CACHE if k[0] == fid]:
+        _EXP_CACHE.pop(k, None)
+    lines = m.get("moved_fees") or []
+    E.M.log_action(db, user.id, "est_bill_format", f"bill format #{fid} {f.filename}: {len(lines)} authority payment(s) "
+                   f"({sum(float(x.get('amount') or 0) for x in lines if isinstance(x.get('amount'), (int, float))):,.2f}) "
+                   + ("to go on IPA 1" if m["moved_fees_add"] else "not put on any bill"))
+    return {"ok": True, "add": m["moved_fees_add"]}
 
 
 @router.patch("/store/est/ipa/format/{fid}")
@@ -2168,8 +2221,10 @@ def new_bill(payload: dict = Body(...), db: Session = Depends(get_db), user: mod
     warn = ""
     if first_from is not None:                    # IPA 1 checked against what the person said on uploading
         if first_from.role == "template_ipa1":
-            t_ = model["map"].get("total_due") or {}
-            own = BE.calculate(_model(first_from), {}).get(t_.get("sheet"), {}).get(f"{t_.get('r')},{t_.get('c')}") if t_ else None
+            fm_ = _model(first_from)
+            own = fm_.get("file_total")
+            if isinstance(own, (int, float)) and not fm_.get("moved_fees_add"):     # its fees left off IPA 1 on purpose
+                own -= sum(x["amount"] for x in fm_.get("moved_fees") or [] if isinstance(x.get("amount"), (int, float)))
             if isinstance(own, (int, float)) and abs((b.total_due or 0) - own) > 0.005:
                 warn = (f"IPA 1 comes to AED {b.total_due or 0:,.2f}, the file says {own:,.2f}: the file shows earlier payments or "
                         "earlier figures, and IPA 1 has none. Check IPA 1 against the file before sending.")

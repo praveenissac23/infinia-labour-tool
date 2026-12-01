@@ -2073,6 +2073,29 @@ def date_input(model, t):
     return _serial(t)
 
 
+def fees_out(model):
+    """A template holds no authority payments (01/12/2026): the lines of every fees table (APP B) taken out of the
+    workbook as read - its headings, columns, formulas and total row stay. -> the lines found that were shown (not
+    the headings, not the lines hidden in the file), [{sheet, desc, ref, amount}]; the model is changed in place."""
+    found = []
+    for t in (model.get("map") or {}).get("fees", []):
+        s = next((x for x in model["sheets"] if x["name"] == t["sheet"]), None)
+        if not s:
+            continue
+        hid = set(s.get("hidden_rows") or [])
+        cols = t["cols"]
+        val = lambda r, c: (s["cells"].get(f"{r},{c}") or {}).get("v") if c else None
+        for r in range(t["head_row"] + 1, t["total_row"]):
+            d, ref, a = val(r, cols.get("desc")), val(r, cols.get("ref")), val(r, cols.get("amount"))
+            if r not in hid and any(x not in (None, "") for x in (d, ref, a)) and not (isinstance(d, str) and FEE_HEAD_RE.match(d) and a in (None, "")):
+                found.append({"sheet": t["sheet"], "desc": d, "ref": ref, "amount": a})
+            for c in cols.values():
+                x = s["cells"].get(f"{r},{c}") if c else None
+                if x:
+                    x.pop("v", None); x.pop("f", None)
+    return found
+
+
 def bill_no_first(v):
     """The first bill's no., written as the format writes it: 9 -> 1, 'IPA 08' -> 'IPA 01', '7-R2' -> '1'."""
     if isinstance(v, (int, float)) and not isinstance(v, bool):
@@ -2124,37 +2147,57 @@ def first_bill(model, figures, today=None):
     if mp.get("issue_date"):
         d = mp["issue_date"]
         put(d["sheet"], d["r"], d["c"], date_input(model, today or _dt.date.today()))
-    # no previous payments on the first bill: every line of the table emptied (its own Sl No too)
+    # no previous payments on the first bill: the lines that name a bill ("Payment Application No 2", "IPA 3") are
+    # emptied (their own Sl No too). The advance payment received is not a bill: it stays - the consultant's
+    # "Less: Advance Recovery" is worked out from it (925: 'APP A'!E5 x the % done)
     for p in mp.get("payments", []):
         sh = p["sheet"]
-        cs = sorted(set(c for c in p["cols"].values() if c) | ({1} if isinstance(cellv(sh, p["head_row"] + 1, 1), (int, float)) else set()))
+        cols = p["cols"]
+        cs = sorted(set(c for c in cols.values() if c) | ({1} if isinstance(cellv(sh, p["head_row"] + 1, 1), (int, float)) else set()))
         for r in range(p["head_row"] + 1, p["total_row"]):
+            dv = cellv(sh, r, cols["desc"])
+            if not (isinstance(dv, str) and re.search(r"(payment|ipa|ipc|bill|certificate|application)", dv, re.I)
+                    and bill_num_match(strip_rev(dv)) and not re.search(r"advance", dv, re.I)):
+                continue
             for c in cs:
                 if cellv(sh, r, c) not in (None, ""):
                     put(sh, r, c, "")
-    # authority fees: nothing claimed in earlier bills. Lines hidden in the workbook (earlier bills') are emptied;
-    # the shown lines are this bill's (figures) or emptied and put away, one empty line left to type in (layout only)
+    # authority fees (01/12/2026): the template holds none (taken out on uploading, fees_out); the lines found in the
+    # file go on IPA 1 as THIS bill's only when the person said so. Nothing is claimed in earlier bills.
+    moved = (model.get("moved_fees") or []) if "moved_fees" in model else None
+    add = bool(model.get("moved_fees_add"))
     for t in mp.get("fees", []):
         sh = t["sheet"]
         s = sheets[sh]
         hid = set(s.get("hidden_rows") or [])
-        cols = [c for c in t["cols"].values() if c]
-        keep_slot = None
-        for r in range(t["head_row"] + 1, t["total_row"]):
-            filled = any(cellv(sh, r, c) not in (None, "") for c in cols)
-            if r in hid:
-                if filled:
-                    for c in cols:
-                        put(sh, r, c, "")
-                continue
-            if not figures:
-                if filled:
-                    for c in cols:
-                        put(sh, r, c, "")
-                if keep_slot is None:
-                    keep_slot = r
-                else:
-                    inputs.setdefault(sh, {}).setdefault("_hide", []).append(r)
+        cols = t["cols"]
+        if moved is None:                                   # a template read before 01/12/2026: its lines are in it
+            lines = [] if not figures else [{"desc": cellv(sh, r, cols["desc"]), "ref": cellv(sh, r, cols["ref"]), "amount": cellv(sh, r, cols["amount"])}
+                                             for r in range(t["head_row"] + 1, t["total_row"]) if r not in hid
+                                             and any(cellv(sh, r, cols[k]) not in (None, "") for k in ("desc", "ref", "amount"))
+                                             and not (isinstance(cellv(sh, r, cols["desc"]), str) and FEE_HEAD_RE.match(cellv(sh, r, cols["desc"]))
+                                                      and cellv(sh, r, cols["amount"]) in (None, ""))]
+        else:
+            lines = [x for x in moved if x.get("sheet", sh) == sh] if add else []
+        for r in range(t["head_row"] + 1, t["total_row"]):     # every line emptied (earlier bills' too)
+            for c in cols.values():
+                if c and cellv(sh, r, c) not in (None, ""):
+                    put(sh, r, c, "")
+        free = [r for r in range(t["head_row"] + 1, t["total_row"]) if r not in hid]
+        need = max(len(lines), 1)
+        if len(free) < need:                                # more lines than rows: rows put in above the total
+            at = (free[-1] + 1) if free else t["head_row"] + 1
+            n = need - len(free)
+            inputs[sh] = shift_inputs(inputs.get(sh, {}), sh, at, n)
+            inputs[sh].setdefault("_rows", []).append([at, n, [free[-1] if free else t["head_row"] + 1] * 2, {"kind": "line"}])   # the total takes them in
+            free += list(range(at, at + n))
+        for r, ln in zip(free, lines):
+            for k in ("desc", "ref", "amount"):
+                if cols.get(k) and ln.get(k) not in (None, ""):
+                    put(sh, r, cols[k], ln[k])
+        extra = free[need:]                                 # one empty line kept to type in when there is none
+        if extra:
+            inputs.setdefault(sh, {})["_hide"] = sorted(set(inputs.get(sh, {}).get("_hide") or []) | set(extra))
     return inputs
 
 

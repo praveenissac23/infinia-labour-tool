@@ -74,12 +74,12 @@ SECTIONS["bills.ipa"] = async el => {
 // was issued on it. Open to read it, Replace (Drafts and new bills take the new one), Delete (not with a bill issued on it).
 function tplCard(tpls, K) {
   const list = tpls.slice().sort((a, b) => ((a.role === "template_old") - (b.role === "template_old")) || b.id - a.id);
-  return `<div class="card" style="margin-top:14px"><h3>Bill format (template)${K ? " - " + esc(K.name) : ""} ${tip("The consultant's bill as a template: its sheets, layout, logo, fonts, formulas, BOQ lines, contract amounts, signatories and print setup. It is never a bill - nothing on it counts as previous. Replacing it changes Draft and future bills; bills sent, approved or paid keep the format they were issued with.")}</h3>
+  return `<div class="card" style="margin-top:14px"><h3>Primary template${K ? " - " + esc(K.name) : ""} ${tip("The consultant's bill as a template: its sheets, layout, logo, fonts, formulas, BOQ lines, contract amounts, signatories and print setup - every bill is built from it. It is never a bill and holds no authority payments - nothing on it counts as previous. Replacing it changes Draft and future bills; bills sent, approved or paid keep the format they were issued with.")}</h3>
     <div class="tw"><table class="t"><thead><tr><th>File</th><th>Sheets</th><th>IPA 1</th><th>Uploaded</th><th></th></tr></thead><tbody>
     ${list.map(f => `<tr class="rowc" data-fmview="${f.id}" title="Open to read"><td><b>${esc(f.filename)}</b> ${f.role === "template_old" ? `<span class="small muted">· replaced - kept for the ${f.issued} bill${f.issued === 1 ? "" : "s"} issued on it</span>` : `<span class="small" style="color:#1E7B45;font-weight:700">· in use</span>`}</td>
       <td class="small" title="${esc(f.sheets.join(", "))}">${f.sheets.length} sheets</td><td class="small">${f.role === "template_ipa1" ? "the file's figures" : "starts empty"}</td>
       <td class="small muted">${esc(f.by)} · ${dt(f.on)}</td>
-      <td class="r nowrap"><button class="btn btn-ghost btn-sm" data-fmview="${f.id}">Open</button>${f.role === "template_old" ? "" : ` <button class="btn btn-ghost btn-sm" data-tplrep="${f.id}">Replace</button>`}${f.issued ? "" : ` <button class="btn btn-plain btn-sm" data-fmdel="${f.id}">Delete</button>`}</td></tr>`).join("")}
+      <td class="r nowrap"><button class="btn btn-ghost btn-sm" data-fmview="${f.id}">Open</button>${f.role === "template_old" ? "" : ` <button class="btn btn-ghost btn-sm" data-tplrep="${f.id}">Replace</button>`}</td></tr>`).join("")}
     </tbody></table></div></div>`;
 }
 // Every bill uploaded as a workbook (Previous records or Upload), in bill order - click one to read it sheet by sheet,
@@ -218,12 +218,25 @@ function uploadFormat(old) {
     toast(`Bill format ${old ? "replaced" : "kept"} (a template - never a bill). ${figs === "yes" ? "IPA 1 takes its figures." : "IPA 1 starts empty."} ${ok ? `All ${r.formulas} formulas give Excel's own figures.` : `${r.same} of ${r.formulas} formulas match Excel - check the bill before sending.`}${gaps}${kept}`,
           { ms: gaps || !ok || kept ? 15000 : 7000, err: !ok || !!gaps || !!kept });
     billsRedraw();
+    if ((r.fees_found || []).length) setTimeout(() => askFees(r.id, r.fees_found), 350);
   }, { save: old ? "Replace" : "Upload", bottom: `<div class="frm" style="margin-top:4px"><div class="f full"><label for="fm-file">The consultant's bill (Excel .xlsx or .xls) ${tip("Used as a template only: its sheets, layout, logo, fonts, borders, column widths, formulas, BOQ lines and contract amounts, signatories and print setup. It is never recorded as a bill.")}</label><input type="file" id="fm-file" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"></div>
       <div class="f full"><label>Does this file contain bill figures to use as IPA 1?</label><div class="seg" id="fm-figs">
         <button type="button" data-v="yes" class="${figs === "yes" ? "on" : ""}">Yes - its figures are IPA 1</button><button type="button" data-v="no" class="${figs === "no" ? "on" : ""}">No - layout only</button></div>
       <div class="small muted" style="margin-top:6px">Yes: its work done, authority fees and the rest go into IPA 1 as this bill's - IPA 1's total is the file's own. No: IPA 1 starts empty. Either way every Previous on IPA 1 is 0.</div></div>
       ${old ? `<div class="small muted full">Draft bills and new bills take the new file; bills sent, approved or paid keep the one they were issued with.</div>` : ""}</div>` });
   $$("#fm-figs button").forEach(b => b.onclick = () => { figs = b.dataset.v; $$("#fm-figs button").forEach(x => x.classList.toggle("on", x === b)); });
+}
+// The authority payments found in an uploaded template (01/12/2026): taken out of the template; asked once whether
+// they go on IPA 1 as this bill's ("1 authority payment found (520.00). Add it to IPA 1?").
+function askFees(fid, lines) {
+  const sum = lines.reduce((n, x) => n + (typeof x.amount === "number" ? x.amount : 0), 0);
+  modal(`${lines.length} authority payment${lines.length === 1 ? "" : "s"} found (${money(sum, false)}). Add ${lines.length === 1 ? "it" : "them"} to IPA 1?`, [], async () => {
+    await POST(`/store/est/ipa/format/${fid}/fees`, { add: true }); toast("They go on IPA 1 as this bill's authority payments"); billsRedraw();
+  }, { save: "Yes - add to IPA 1", extra: `<button class="btn btn-ghost" id="fee-no">No</button>`,
+       top: `<div class="tw"><table class="t"><thead><tr><th>Description</th><th>Invoice reference</th><th class="r">Amount (AED)</th></tr></thead><tbody>
+         ${lines.map(x => `<tr><td>${esc(String(x.desc ?? ""))}</td><td>${esc(String(x.ref ?? ""))}</td><td class="r">${typeof x.amount === "number" ? money(x.amount, true) : esc(String(x.amount ?? ""))}</td></tr>`).join("")}</tbody></table></div>
+         <p class="small muted" style="margin-top:8px">They are taken out of the bill format (it keeps APP B's layout, with no payment lines). Yes: IPA 1 claims them as this bill's - from IPA 2 on they show as claimed in earlier bills. No: they are on no bill.</p>` });
+  $("#fee-no").onclick = async () => { try { await POST(`/store/est/ipa/format/${fid}/fees`, { add: false }); closeModal(true); toast("Not put on any bill"); billsRedraw(); } catch (e) { fail(e); } };
 }
 // Upload previous bill: a bill sent before the app (the project starts here at IPA 9 - upload IPA 1 to 8). Only
 // these are previous bills; the next bill carries on from the latest of them.

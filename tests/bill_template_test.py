@@ -44,10 +44,14 @@ def project(code):
     return next(p["id"] for p in c.get("/store/est/meta", headers=H).json()["projects"] if p.get("code") == code)
 
 
-def upload(pid, path, role, replaces=""):
+def upload(pid, path, role, replaces="", fees=None):
+    """fees: the answer to "N authority payment(s) found. Add to IPA 1?" (None: not answered)."""
     r = c.post("/store/est/ipa/format", headers=H, data={"project_id": str(pid), "role": role, "replaces": str(replaces)},
                files={"file": (os.path.basename(path), open(path, "rb").read(), "application/octet-stream")})
     assert r.status_code == 200, r.text
+    if fees is not None and r.json().get("fees_found"):
+        a = c.post(f"/store/est/ipa/format/{r.json()['id']}/fees", headers=H, json={"add": fees})
+        assert a.status_code == 200, a.text
     return r.json()
 
 
@@ -69,12 +73,27 @@ def own_total(path):
 
 
 lines = lambda b: [l for t in b["progress"] for l in t["lines"]]
-pays = lambda b: [(x["desc"]["value"], x["amount"]["value"]) for x in b["payments"][0]["rows"] if x["desc"]["value"] not in (None, "") or x["amount"]["value"] not in (None, "")]
+import re as _re
+# the previous payments: the lines naming a bill (the advance payment received and the table's labels are not)
+pays = lambda b: [(x["desc"]["value"], x["amount"]["value"]) for x in b["payments"][0]["rows"]
+                  if isinstance(x["desc"]["value"], str) and _re.search(r"(payment|ipa|bill|certificate|application)\D*\d", x["desc"]["value"], _re.I)
+                  and not _re.search(r"advance", x["desc"]["value"], _re.I)]
+adv = lambda b: [x["amount"]["value"] for x in b["payments"][0]["rows"] if _re.search(r"advance", str(x["desc"]["value"] or ""), _re.I)]
 FILE_TOTAL = own_total(T)
 
 # ---- 1-3: a template with its figures as IPA 1 ------------------------------------------------------------------
 p1 = project("925")
-up = upload(p1, T, "template_ipa1")
+up = upload(p1, T, "template_ipa1", fees=True)
+ck("2 (template) the authority payment found in the file is said on uploading: 1 line, 520.00",
+   [(x["desc"], x["ref"], x["amount"]) for x in up["fees_found"]] == [("Change Contractor Fee", "WIFCT385232", 520)], up["fees_found"])
+fm = c.get(f"/store/est/ipa/format/{up['id']}/sheet/0", headers=H).json()
+ib = next((x["i"] for x in fm.get("sheets") or [] if x["name"] == "APP B"), None)
+appb = c.get(f"/store/est/ipa/format/{up['id']}/sheet/{ib}", headers=H).json()["html"] if ib is not None else ""
+ck("2 the template holds no authority payments: opened, APP B has its headings and total row but no payment line",
+   "Change Contractor Fee" not in appb and "WIFCT385232" not in appb and "Invoice reference" in appb, appb[:300])
+db.expire_all()
+_tm = EB._model(db.get(EB.EstBillFormat, up["id"]))
+ck("2 ...and the template's cover adds 0.00 for authorities", (BE.calculate(_tm, {})["IPA"].get("8,2") or 0) == 0)
 lst = c.get(f"/store/est/ipa/list?project_id={p1}", headers=H).json()
 f1 = lst["formats"][0]
 ck("1 the upload is the bill format (template), not a previous bill", f1["template"] and f1["role"] == "template_ipa1" and f1["no"] is not None)
@@ -83,6 +102,7 @@ b1 = new(p1)
 ck("2 IPA 1: bill no. 1", str(b1["label"]) == "1", b1["label"])
 ck("2 IPA 1: every Previous % is 0", all((l["prev"] or 0) == 0 for l in lines(b1)), [(l["r"], l["prev"]) for l in lines(b1)])
 ck("2 IPA 1: no previous payments (Less Previous Progressive Payments 0)", pays(b1) == [], pays(b1))
+ck("2 IPA 1: the advance payment received stays on APP A (the advance recovery is worked out from it)", adv(b1) == [50000], adv(b1))
 fe = b1["fees"][0]
 ck("3 IPA 1: the template's fee is THIS bill's line, nothing claimed in earlier bills",
    [x["desc"]["value"] for x in fe["rows"] if not x["head"]] == ["Change Contractor Fee"] and fe["total"] == 520 and not fe["earlier"], (fe["rows"], fe["earlier"]))
@@ -104,7 +124,7 @@ ck("2 IPA 2: previous payments has IPA 1 only", [d for d, a in pays(b2)] == ["Pa
 
 # ---- 3: layout only ----------------------------------------------------------------------------------------------
 p2 = project("926")
-upload(p2, T, "template")
+upload(p2, T, "template", fees=False)
 b = new(p2)
 ck("3 layout only: IPA 1 with nothing done, no fee, no previous payments",
    str(b["label"]) == "1" and all((l["prev"] or 0) == 0 and (l["total"] or 0) == 0 for l in lines(b)) and b["fees"][0]["total"] == 0
@@ -112,16 +132,16 @@ ck("3 layout only: IPA 1 with nothing done, no fee, no previous payments",
    ([(l["prev"], l["total"]) for l in lines(b)], b["fees"][0]))
 ck("3 layout only: one empty fee line ready to type", len(b["fees"][0]["rows"]) == 1)
 ck("3 layout only: figures typed in the file outside the % lines (MC SCOPE 250,000) are said, not left silently on IPA 1",
-   "262,500.00" in WARN[p2] and "Clear them" in WARN[p2], WARN[p2])
+   "IPA 1 already comes to AED" in WARN[p2] and "Clear them" in WARN[p2], WARN[p2])
 p6 = project("930")
-upload(p6, P, "template_ipa1")                              # a file showing earlier payments, said to be IPA 1's figures
+upload(p6, P, "template_ipa1", fees=False)                              # a file showing earlier payments, said to be IPA 1's figures
 b6 = new(p6)
 ck("3 figures as IPA 1 from a file with earlier payments: IPA 1 has none (Previous 0), and the difference with the file is said",
    pays(b6) == [] and all((l["prev"] or 0) == 0 for l in lines(b6)) and "the file says" in WARN[p6], (pays(b6), WARN[p6]))
 
 # ---- 4: bills from before the app, plus a template ---------------------------------------------------------------
 p3 = project("927")
-upload(p3, T, "template")
+upload(p3, T, "template", fees=False)
 upload(p3, P, "previous")                                  # Interim Bill 10, uploaded as a previous bill
 lst = c.get(f"/store/est/ipa/list?project_id={p3}", headers=H).json()
 ck("4 the uploaded previous bill is a previous bill; the next bill carries on from it (not IPA 1)",
@@ -136,6 +156,8 @@ x = db.get(EB.EstBill, b1["id"]); x.status = "Approved"; db.commit()       # IPA
 r = c.delete(f"/store/est/ipa/format/{t_old['id']}", headers=H)
 ck("a template with an approved bill on it cannot be deleted", r.status_code == 400 and "Replace" in r.json()["detail"], r.text)
 up2 = upload(p1, T, "template_ipa1", replaces=t_old["id"])
+ck("2 Replace never brings authority payments to any bill again (none found, none kept to add)",
+   up2["fees_found"] == [] and EB._model(db.get(EB.EstBillFormat, up2["id"])).get("moved_fees") == [])
 db.expire_all()
 ck("Replace: the approved IPA 1 keeps the format it was issued with; the Draft IPA 2 moves to the new template",
    db.get(EB.EstBill, b1["id"]).format_id == t_old["id"] and db.get(EB.EstBill, b2["id"]).format_id == up2["id"] and up2["kept_old_layout"] == [])
@@ -157,14 +179,14 @@ upload(p5, T, "")
 appr = new(p5)
 db.expire_all(); ya = db.get(EB.EstBill, appr["id"]); ya.status = "Approved"; db.commit()
 due_appr = ya.total_due
-db.query(models.Setting).filter(models.Setting.key == "est_onetime_template_bill1_20261201").delete()   # it ran at start, before these
+db.query(models.Setting).filter(models.Setting.key == "est_onetime_template_fees_20261201").delete()   # it ran at start, before these
 db.query(models.AuditLog).filter(models.AuditLog.action == "est_onetime").delete(); db.commit()
 f928 = db.get(EB.EstBill, bad["id"]).format_id
 est_onetime.template_bill1(database.SessionLocal, [("928", f928, bad["id"], FILE_TOTAL + 1)])     # the total named is not met
 db.expire_all()
 ck("5 IPA 1 not coming to the figure named: nothing changed, and it is tried again at the next start",
    abs(db.get(EB.EstBill, bad["id"]).total_due - bad["total_due"]) < 0.005 and (db.get(EB.EstBillFormat, f928).role or "") == ""
-   and not db.query(models.Setting).filter(models.Setting.key == "est_onetime_template_bill1_20261201").first())
+   and not db.query(models.Setting).filter(models.Setting.key == "est_onetime_template_fees_20261201").first())
 f929 = db.get(EB.EstBill, appr["id"]).format_id
 CASES = [("928", f928, bad["id"], FILE_TOTAL), ("929", f929, appr["id"], FILE_TOTAL)]
 est_onetime.template_bill1(database.SessionLocal, CASES)
@@ -174,6 +196,10 @@ ck("5 928: the Draft is IPA 1 now - total due the file's own, the fee claimed in
    str(fixed["label"]) == "1" and abs(fixed["total_due"] - FILE_TOTAL) < 0.005 and fixed["fees"][0]["total"] == 520 and not fixed["fees"][0]["earlier"]
    and pays(fixed) == [] and all((l["prev"] or 0) == 0 for l in lines(fixed)), (fixed["label"], fixed["total_due"], fixed["fees"][0]["earlier"], pays(fixed)))
 f4 = next(f for f in c.get(f"/store/est/ipa/list?project_id={p4}", headers=H).json()["formats"])
+db.expire_all()
+_m4 = EB._model(db.get(EB.EstBillFormat, f4["id"]))
+ck("5 928: the template holds no authority payment any more; it is on IPA 1 as this bill's",
+   (BE.calculate(_m4, {})["APP B"].get("9,4") or 0) == 0 and _m4.get("moved_fees_add") is True and len(_m4.get("moved_fees") or []) == 1)
 ck("5 928: the upload is the template now (figures as IPA 1)", f4["role"] == "template_ipa1" and f4["template"])
 ck("5 928: the people who sign were kept", all(EB._inputs(db.get(EB.EstBill, bad["id"])).get(sh, {}).get(k) == v
                                               for sh, cs in sig.items() if isinstance(cs, dict) and sh == "IPA" for k, v in cs.items() if k in ("27,2", "28,2")))

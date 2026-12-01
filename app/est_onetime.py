@@ -245,7 +245,9 @@ def template_bill1(SessionLocal, cases=None):
     Previous 0, the Change Contractor Fee 520.00 claimed in IPA 1, total due 107,569.00. Only the case named (an upload
     of a genuine Bill 1 looks the same in the data, so nothing is guessed). Nothing changes unless IPA 1 comes to the
     figure named; a bill no longer a Draft is left for a person and said so. Not done -> tried again at the next start."""
-    key = "est_onetime_template_bill1_20261201"
+    # a new mark: the first try (deployed 01/12/2026 13:32) stopped itself on 925 - IPA 1 came to 126,460.00, the
+    # advance payment line of APP A having been emptied - and marked itself done
+    key = "est_onetime_template_fees_20261201"
     db = SessionLocal()
     try:
         if db.query(models.Setting).filter(models.Setting.key == key).first():
@@ -270,6 +272,7 @@ def template_bill1(SessionLocal, cases=None):
                     raise ValueError(f"IPA 1 would total {now or 0:,.2f}, not {due:,.2f}")
             except Exception as e:
                 db.rollback()
+                EB._MODEL_CACHE.pop(fid, None); EB._LIST_CACHE.pop(fid, None)   # the template as it is in the database
                 retry = True
                 review.append(f"Project {code} bill {b.label or b.seq}: NOT changed ({type(e).__name__}: {e}) - tried again at the next start")
                 continue
