@@ -1143,3 +1143,20 @@ table.t th.pcact, table.t td.pcact { position: sticky; right: 0; background: #ff
 table.t th.pcact { background: #F7F5F2; z-index: 2; }
 table.t td.pcact .btn { display: block; width: 100%; margin: 2px 0; }
 body.glass table.t td.pcact, body.glass table.t th.pcact { background: rgba(24,27,31,.94) !important; }
+/* a variation's own file on the Amendment Log (04/12/2026): Awaiting approval / Absorbed / Omitted lines */
+.vo-tag { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 9px; font-size: 10.5px; font-weight: 700; vertical-align: 1px; white-space: nowrap; }
+.vo-tag.awaiting { background: #FFF4DB; color: #8A5A00; }
+.vo-tag.absorbed { background: #EEF0F3; color: #4A5260; }
+.vo-tag.omitted { background: #FBE9E9; color: #9B2C2C; }
+.vo-tag.chg { background: #E8F0FB; color: #1F4E8C; font-weight: 600; }
+.vo-tag.new { background: #E8F3EC; color: #1E6B3A; }
+tr.vo-awaiting td, tr.vo-absorbed td, tr.vo-omitted td { color: #8A919C; }
+tr.vo-awaiting td.it, tr.vo-awaiting td.ds { color: #6B7280; }
+.vo-checks { list-style: none; margin: 0 0 8px; padding: 0; font-size: 13px; }
+.vo-checks li.ok { color: #1E6B3A; } .vo-checks li.warn { color: #8A5A00; }
+table.vo-prev tr.hd td { background: #F6F7F9; }
+@media (prefers-color-scheme: dark) {
+  .vo-tag.awaiting { background: #4A3A12; color: #F5D58A; } .vo-tag.absorbed { background: #33373F; color: #C9CED6; }
+  .vo-tag.omitted { background: #4A2323; color: #F2B5B5; } .vo-tag.chg { background: #1E3350; color: #A9C8F2; }
+  table.vo-prev tr.hd td { background: #23262B; }
+}

@@ -649,16 +649,36 @@ function workSection(t, i) {
       const generic = /\b(cost\s*proposal|variation|v\.?\s*o\.?\b|change\s*order|c\.?\s*p\.?\s*-?\s*\d|addendum|additional\s+work|extra\s+work)/i.test(x.hd.desc || "");
       const lettered = n === 1 && /^[A-Za-z][.)]?$/.test(String(all[k + 1].l.item || "").trim());
       if (n === 1 && !x.hd.added && !generic && !lettered) { const l = all[k + 1].l; rows.push({ r: x.r, h: lineRow(t.sheet, l, ed, x.hd) }); k++; continue; }
-      rows.push({ r: x.r, h: headRow(t.sheet, x.hd, ed) });
+      rows.push({ r: x.r, h: headRow(t.sheet, x.hd, ed, headSum(t, x.hd)) });
     } else rows.push({ r: x.r, h: lineRow(t.sheet, x.l, ed) });
   }
   return `<div class="ipa-card ipa-sec ${t.hidden ? "hid" : ""}" id="ipa-sec-${i}"><div class="ipa-sec-h"><h3>${esc(t.sheet)}${t.hidden ? ` <span class="st">hidden sheet - not printed</span>` : ""}</h3>
-      ${ed ? `<span class="ipa-sec-add"><button class="btn btn-ghost btn-sm" data-addln="${esc(t.sheet)}" title="A new item or variation at the end of ${esc(t.sheet)}">+ Line</button><button class="btn btn-ghost btn-sm" data-addsec="${esc(t.sheet)}" title="A heading at the end of ${esc(t.sheet)}, to put new lines under">+ Section</button></span>` : ""}</div>
+      ${ed ? `<span class="ipa-sec-add"><button class="btn btn-ghost btn-sm" data-addln="${esc(t.sheet)}" title="A new item or variation at the end of ${esc(t.sheet)}">+ Line</button><button class="btn btn-ghost btn-sm" data-addsec="${esc(t.sheet)}" title="A heading at the end of ${esc(t.sheet)}, to put new lines under">+ Section</button>${voSheet(t.sheet) && OPEN_BILL() ? `<button class="btn btn-plain btn-sm" data-voimp="${esc(t.sheet)}" title="Put a variation's own Excel file (VO / VOR) in full on ${esc(t.sheet)}: its heading, sub-headings and every line">Import VO file</button>` : ""}</span>` : ""}</div>
     <div class="ipa-tw"><table class="ipa-lines"><colgroup><col style="width:72px"><col><col style="width:124px"><col style="width:112px"><col style="width:142px"><col style="width:118px"><col style="width:132px"><col style="width:124px">${ed ? '<col style="width:40px">' : ""}</colgroup>
     <thead><tr><th>Item</th><th>Description</th><th class="r">Amount</th><th class="c">Previous</th><th class="c in">This month %</th><th class="c in">Total %</th><th class="r">This month</th><th class="r">To date</th>${ed ? "<th></th>" : ""}</tr></thead>
     <tbody>${rows.map(x => x.h).join("") || `<tr><td colspan="${ed ? 9 : 8}" class="muted c">No lines match.</td></tr>`}</tbody></table></div></div>`;
 }
-function headRow(sh, h, ed) {
+// a variation's heading / sub-heading shows the sub-total of its lines (VO-03 ... 97,585.65; 03.15 Staff 69,600.00)
+function headSum(t, h) {
+  const m = String(h.desc || h.item || "").match(/^VO-(\d+)\b/);
+  let ls;
+  if (m) ls = t.lines.filter(l => String(l.item || "").startsWith(m[1].padStart(2, "0") + "."));
+  else {
+    if (!t.lines.some(l => l.vo)) return null;
+    const nxt = Math.min(...(t.heads || []).filter(x => x.r > h.r).map(x => x.r), Infinity);
+    ls = t.lines.filter(l => l.r > h.r && l.r < nxt);
+    if (!ls.every(l => l.vo)) return null;
+  }
+  if (!ls.length) return null;
+  // awaiting approval: 0.00 counts, the file's figure shown beside it
+  const wait = ls.filter(l => l.vo && l.vo.state === "awaiting").reduce((a, l) => a + (l.vo.file_amount || 0), 0);
+  return { sum: ls.reduce((a, l) => a + (l.amount || 0), 0), wait };
+}
+function headRow(sh, h, ed, sum) {
+  // a heading written across the item column (908: "VO-03 – VARIATION ... " in A): shown in the description's place
+  if (!h.desc && String(h.item || "").length > 8) h = Object.assign({}, h, { desc: h.item, item: "" });
+  if (sum) return `<tr class="hd" data-head="${esc(sh + "|" + h.r)}"><td class="it">${esc(h.item)}</td><td class="ds"><span class="hd-t">${esc(h.desc)}</span>${sum.wait ? ` <span class="vo-tag awaiting" title="The file's figure - counts once the register says Approved">${money(sum.wait, false)} awaiting approval</span>` : ""}</td><td class="r"><b>${money(sum.sum, false)}</b></td><td colspan="5"></td>
+    ${ed ? `<td class="act"><button class="ln-menu" data-menu="${esc(sh + "|" + h.r)}" data-kind="head" title="Section: edit, add a line under it">&#8942;</button></td>` : ""}</tr>`;
   return `<tr class="hd" data-head="${esc(sh + "|" + h.r)}"><td class="it">${esc(h.item)}</td><td class="ds" colspan="7"><span class="hd-t">${esc(h.desc)}${h.added ? ' <span class="new-tag">added</span>' : ""}</span></td>
     ${ed ? `<td class="act"><button class="ln-menu" data-menu="${esc(sh + "|" + h.r)}" data-kind="head" title="Section: edit, add a line under it">&#8942;</button></td>` : ""}</tr>`;
 }
@@ -671,8 +691,9 @@ const pnum = v => v === null || v === undefined ? "" : String(Math.round(v * 1e6
 const pnow = v => v === null || v === undefined || Math.abs(v) < 1e-9 ? "" : pnum(v);          // nothing this month: left empty
 function lineRow(sh, l, ed, hd) {
   const c = lineCells(l), id = `${sh}|${l.r}`, paid = IPA.bill.status === "Paid" && !ST.meta.me.admin;
-  const edit = l.how && !paid;
+  const edit = l.how && !paid && !l.locked;      // a VO line awaiting approval / absorbed / omitted: no %
   const inp = (k, v) => edit ? `<input class="ipa-in" data-noclear data-row="${esc(id)}" data-w="${k}" value="${k === "now" ? pnow(v) : pnum(v)}" placeholder="0" inputmode="decimal" autocomplete="off"><span class="pc">%</span>` : `<span class="ro">${v === null ? "" : pctTxt(v)}</span>`;
+  if (hd && !hd.desc && String(hd.item || "").length > 8) hd = Object.assign({}, hd, { desc: hd.item, item: "" });   // a heading written in the item column
   if (hd) return `<tr class="${c.cls} one" data-line="${esc(id)}" data-head="${esc(sh + "|" + hd.r)}"><td class="it"><b>${esc(hd.item)}</b></td>
     <td class="ds" title="${esc([l.item, l.desc].filter(Boolean).join(" "))}"><b>${esc(hd.desc)}</b>${l.added ? ' <span class="new-tag">added</span>' : ""}${!l.how && l.follows ? followsLink(sh, l) : ""}${brkBtn(id, l, hd)}</td>
     <td class="r" data-l="Amount">${l.amount !== null ? money(l.amount, false) : `<span class="muted small">${esc(l.amount_text || "-")}</span>`}</td>
@@ -681,8 +702,8 @@ function lineRow(sh, l, ed, hd) {
     <td class="c in" data-c="tot" data-l="Total %">${inp("tot", l.total)}</td>
     <td class="r" data-c="nowAmt" data-l="This month">${c.nowAmt}</td><td class="r" data-c="td" data-l="To date">${c.td}</td>
     ${ed ? `<td class="act"><button class="ln-menu" data-menu="${esc(id)}" data-kind="line" title="Line: edit its details, add a line or section below">&#8942;</button></td>` : ""}</tr>${brkRow(id, l, hd, ed)}`;
-  return `<tr class="${c.cls}" data-line="${esc(id)}"><td class="it">${esc(l.item)}</td>
-    <td class="ds">${esc(l.desc) || '<span class="muted">(no description)</span>'}${l.added ? ' <span class="new-tag">added</span>' : ""}${l.unit && !/^(item|ls|l\.s\.?|lump ?sum)$/i.test(l.unit.trim()) ? ` <span class="muted small">(${esc(l.unit)})</span>` : ""}${!l.how && l.follows ? followsLink(sh, l) : ""}${brkBtn(id, l)}</td>
+  return `<tr class="${c.cls}${l.vo && l.vo.state !== "approved" ? " vo-" + l.vo.state : ""}" data-line="${esc(id)}"><td class="it">${esc(l.item)}</td>
+    <td class="ds">${esc(l.desc) || '<span class="muted">(no description)</span>'}${voTag(l)}${l.added && !l.vo ? ' <span class="new-tag">added</span>' : ""}${l.unit && !/^(item|ls|l\.s\.?|lump ?sum)$/i.test(l.unit.trim()) ? ` <span class="muted small">(${esc(l.unit)})</span>` : ""}${!l.how && l.follows ? followsLink(sh, l) : ""}${brkBtn(id, l)}</td>
     <td class="r" data-l="Amount">${l.amount !== null ? money(l.amount, false) : `<span class="muted small">${esc(l.amount_text || "-")}</span>`}</td>
     <td class="c muted" data-c="prev" data-l="Previous">${c.prev}</td>
     <td class="c in" data-c="now" data-l="This month %">${inp("now", c.now)}</td><td class="c in" data-c="tot" data-l="Total %">${inp("tot", l.total)}</td>
@@ -733,7 +754,7 @@ function patchWork() {           // new figures in place: no redraw, so typing c
   $$("#ipa-secs tr[data-line]").forEach(tr => {
     const f = findLine(tr.dataset.line); if (!f || !f.l) return;
     const c = lineCells(f.l);
-    tr.className = c.cls;
+    tr.className = c.cls + (f.l.vo && f.l.vo.state !== "approved" ? " vo-" + f.l.vo.state : "");
     $('[data-c="prev"]', tr).innerHTML = c.prev; $('[data-c="nowAmt"]', tr).innerHTML = c.nowAmt; $('[data-c="td"]', tr).innerHTML = c.td;
     $$("input.ipa-in", tr).forEach(i => { if (i !== document.activeElement) i.value = i.dataset.w === "now" ? pnow(c.now) : pnum(f.l.total); });
   });
@@ -745,6 +766,7 @@ function bindWork(m) {
     const mb = e.target.closest("[data-menu]"); if (mb) { e.stopPropagation(); return lineMenu(mb); }
     const al = e.target.closest("[data-addln]"); if (al) return lineForm(al.dataset.addln, { kind: "line" });
     const as = e.target.closest("[data-addsec]"); if (as) return lineForm(as.dataset.addsec, { kind: "head" });
+    const vi = e.target.closest("[data-voimp]"); if (vi) return voImport(vi.dataset.voimp);
     const bk = e.target.closest("[data-brk]");
     if (bk) { const r = secs.querySelector(`tr[data-brkof="${CSS.escape(bk.dataset.brk)}"]`); if (r) { r.hidden = !r.hidden; bk.setAttribute("aria-expanded", String(!r.hidden)); } return; }
     const a = e.target.closest("a[data-goto], a[data-gosec]"); if (!a) return;
@@ -766,6 +788,66 @@ function bindWork(m) {
     inp.onblur = () => commitLine(inp);
   });
 }
+// ---- a variation's own Excel file (VO / VOR) put in full on the Amendment Log (04/12/2026) -------------------------
+// Pick the variation (this project's register only), the file; the app reads and checks it (project, GRAND TOTAL,
+// item count) and shows everything that will go in. Nothing is saved until Confirm; Undo takes it all off again.
+const voSheet = sh => /amendment|variation|\bvo\b|cost\s*proposal/i.test(sh);
+const OPEN_BILL = () => ["Draft", "Returned to Prepared by"].includes(IPA.bill.status);
+function voTag(l) {
+  if (!l.vo) return "";
+  const t = { awaiting: "Awaiting approval", absorbed: "Absorbed", omitted: "Omitted" }[l.vo.state];
+  return t ? ` <span class="vo-tag ${l.vo.state}" title="${l.vo.state === "awaiting" ? "No % until the register says Approved" + (l.vo.file_amount ? " - " + money(l.vo.file_amount, false) + " in the file" : "") : l.vo.state === "absorbed" ? "Infinia carries it - 0.00, the rate kept" : "No longer in the latest revision of the file - 0.00"}">${t}</span>` : "";
+}
+async function voImport(sh) {
+  let o;
+  try { o = await GET(`/store/est/ipa/bill/${IPA.bill.id}/vo/options`); } catch (e) { return fail(e); }
+  const vs = o.variations.filter(v => v.allowed);
+  if (!vs.length) return toast("This project has no variation in the register to import a file for - add it under Variations first", { err: true, ms: 6000 });
+  modal(`Import VO file - ${sh}`, [], async () => {
+    const f = ($("#vo-file") || {}).files, file = f && f[0];
+    const vid = ($("#vo-var") || {}).value;
+    if (!vid) throw new Error("Pick the variation the file is for.");
+    if (!file) throw new Error("Pick the VO / VOR Excel file.");
+    const fd = new FormData(); fd.append("var_id", vid); fd.append("sheet", sh); fd.append("file", file);
+    $("#m-save").textContent = "Reading...";
+    const pv = await api(`/store/est/ipa/bill/${IPA.bill.id}/vo/read`, { method: "POST", body: fd });
+    setTimeout(() => voPreview(pv), 0);
+  }, { save: "Read file", wide: true, bottom: `<div class="frm" style="margin-top:4px">
+      <div class="f full"><label for="vo-var">Variation (this project's register)</label><select id="vo-var"><option value="">Pick...</option>${vs.map(v =>
+        `<option value="${v.id}">${esc(v.ref)} - ${esc(v.title.slice(0, 70))} (${esc(v.status)}${v.on_bill ? ", on this bill - a new revision updates it" : ""})</option>`).join("")}</select></div>
+      <div class="f full"><label for="vo-file">The VO / VOR Excel file (cover + BOQ)</label><input type="file" id="vo-file" accept=".xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></div></div>
+      <p class="small muted">Only Sl. No | Description | Qty | Unit | Rate | Amount are read - not the working columns or the SD / MS sheets. You see everything before it goes in.</p>` });
+  const sel = $("#vo-var"), file = $("#vo-file");
+  if (file) file.onchange = () => {            // VO-03 in the file name: its variation picked
+    const m = (file.files[0] && file.files[0].name.match(/V(?:O|OR)?[-_ ]?0*(\d+)/i)); if (!m || sel.value) return;
+    const v = vs.find(x => (x.ref.match(/0*(\d+)$/) || [])[1] === m[1]); if (v) sel.value = v.id;
+  };
+}
+function voPreview(pv) {
+  const n = x => x === null || x === undefined ? "" : (Math.round(x * 1e6) / 1e6).toLocaleString("en-US", { maximumFractionDigits: 6 });
+  const st = { approved: "", awaiting: '<span class="vo-tag awaiting">Awaiting approval</span>', absorbed: '<span class="vo-tag absorbed">Absorbed</span>' }[pv.state];
+  const d = pv.diff, chg = d ? Object.fromEntries(d.changed.map(x => [x.ref, x.what])) : {};
+  const rows = pv.groups.map(g => `<tr class="hd"><td>${esc(g.ref)}</td><td colspan="5"><b>${esc(g.title)}</b></td><td class="r"><b>${money(g.lines.reduce((a, l) => a + (l.amount || 0), 0), false)}</b></td></tr>` +
+    g.lines.map(l => `<tr class="${l.absorbed ? "vo-absorbed" : ""}${chg[l.ref] ? " vo-chg" : ""}${d && d.added.includes(l.ref) ? " vo-new" : ""}"><td class="nowrap">${esc(l.ref)}</td><td style="white-space:pre-line">${esc(l.desc)}${l.absorbed ? ' <span class="vo-tag absorbed">Absorbed</span>' : ""}${chg[l.ref] ? ` <span class="vo-tag chg">${esc(chg[l.ref])}</span>` : ""}${d && d.added.includes(l.ref) ? ' <span class="vo-tag new">new</span>' : ""}</td>
+      <td class="r">${n(l.qty)}</td><td>${esc(l.unit || "")}</td><td class="r">${l.rate === null ? "" : money(l.rate, false)}</td><td></td><td class="r">${money(l.amount || 0, false)}</td></tr>`).join("")).join("") +
+    (d && d.omitted.length ? d.omitted.map(r => `<tr class="vo-omitted"><td>${esc(r)}</td><td colspan="5">No longer in the file - <span class="vo-tag omitted">Omitted</span> at 0.00 (its % kept)</td><td class="r">0.00</td></tr>`).join("") : "");
+  const c = pv.cover || {};
+  modal(`${pv.mode === "revision" ? "New revision of" : "Import"} VO-${String(pv.vo).padStart(2, "0")} - check, then Confirm`, [], async () => {
+    const r = await POST(`/store/est/ipa/bill/${IPA.bill.id}/vo/import`, { token: pv.token });
+    IPA.bill = r; IPA.q = ""; IPA.filter = "";
+    redrawWork(); undoRefresh();
+    const x = r.vo_done || {};
+    toast(`VO-${String(x.vo).padStart(2, "0")} ${x.mode === "revision" ? "updated" : "imported"}: ${x.lines} lines, ${money(x.total, false)}${x.warn ? " - " + x.warn : ""}`, { undo: () => undoBill(false), ms: 8000, err: !!x.warn });
+  }, { save: "Confirm", wide: true, top: `
+    <div class="small" style="margin-bottom:8px"><b>${esc(pv.head)}</b> ${st}<br>${esc(pv.file)}${c.date ? " &middot; dated " + esc(c.date) : ""}${c.eot ? " &middot; EOT " + esc(c.eot) : ""} &middot; register ${esc(pv.var_ref)}: ${esc(pv.var_status)}</div>
+    <ul class="vo-checks">${pv.checks.map(x => `<li class="ok">&#10003; ${esc(x.text)}</li>`).join("")}${pv.warnings.map(w => `<li class="warn">! ${esc(w)}</li>`).join("")}</ul>
+    ${d ? `<p class="small"><b>Changes:</b> ${d.changed.length} changed, ${d.added.length} new, ${d.omitted.length} omitted, ${d.same} unchanged - the % already claimed stay.</p>` : ""}
+    ${pv.register.length ? `<p class="small"><b>Register ${esc(pv.var_ref)} on Confirm:</b> ${pv.register.map(x => `${esc(x.label)} ${money(x.from, false)} &rarr; ${money(x.to, false)}`).join("; ")}</p>` : ""}
+    <div class="tw" style="max-height:46vh;overflow:auto"><table class="t vo-prev"><thead><tr><th>Ref</th><th>Description</th><th class="r">Qty</th><th>Unit</th><th class="r">Rate</th><th></th><th class="r">Amount</th></tr></thead><tbody>${rows}</tbody>
+      <tfoot><tr><td></td><td colspan="5"><b>${pv.count} items - GRAND TOTAL</b>${pv.absorbed ? ` <span class="muted small">(absorbed ${money(pv.absorbed, false)} at 0.00)</span>` : ""}</td><td class="r"><b>${money(pv.total, false)}</b></td></tr></tfoot></table></div>
+    <p class="small muted" style="margin-top:6px">${pv.state === "approved" ? "Each line works like a normal Work done line (Previous / This month / Total %); the total reaches the summary, the cover and TOTAL DUE." : pv.state === "awaiting" ? "Goes in at 0.00 until the register says Approved - then the amounts count and the % can be typed." : "Every line at 0.00 - Infinia carries it."}</p>` });
+}
+
 // ---- a line's own details, and lines / sections put in on the bill
 function closeLineMenu() { const x = document.getElementById("ln-pop"); if (x) x.remove(); document.removeEventListener("mousedown", lineMenuOut, true); }
 function lineMenuOut(e) { if (!e.target.closest("#ln-pop") && !e.target.closest("[data-menu]")) closeLineMenu(); }

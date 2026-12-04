@@ -492,6 +492,8 @@ def _progress(model, values, inputs):
                 ln["added"] = bool(a)
                 ln["can_remove"] = bool(a) and not (ln["prev"] or 0)        # never billed: may be taken out again
         hds = _heads(model, sd, t, vals, inputs, added) if sd else []
+        import est_vobill as _VI
+        _VI.flags(inputs, sh, lines, t)                  # a VO's lines: Awaiting approval / Absorbed / Omitted (04/12/2026)
         if sd:
             _parts(sd, t, lines, hds, vals)
         out.append({"sheet": sh, "lines": lines, "hidden": not vis, "heads": hds,
@@ -822,6 +824,8 @@ def _refresh_carry(db, b, fmt, inputs):
         new = _drop_blank_fees(_bill_model(fmt, new), new)
         new = _print_ready(_bill_model(fmt, new), new)
         new = BE.without_contract_value(_bill_model(fmt, new), new)   # page 1 without "Revised Contract Value" (30/11/2026)
+        import est_vobill as _VI
+        new, vo_notes = _VI.approve_refresh(db, b, fmt, new)          # a VO approved since it went in: its amounts count
         if json.dumps(new, sort_keys=True) == before:
             return inputs
         model = _bill_model(fmt, new)
@@ -830,6 +834,8 @@ def _refresh_carry(db, b, fmt, inputs):
         b.inputs = json.dumps(new)
         _save_totals(b, model, values)
         db.commit()
+        for n_ in vo_notes:
+            E.M.log_action(db, None, "est_bill_vo", f"bill #{b.id} {b.label}: {n_}")
         if carried:
             E.M.log_action(db, None, "est_bill_carry", f"bill #{b.id} {b.label}: authority fees of the Pending bills brought onto Appendix B - total due {b.total_due:,.2f}")
         return new
@@ -2549,6 +2555,10 @@ def save_bill(bid: int, payload: dict = Body(...), db: Session = Depends(get_db)
                 raise HTTPException(400, "Bad cell.")
             if not BR.editable(model, s, k, inputs):
                 raise HTTPException(400, f"{sh} {k}: that figure is worked out by the sheet - change what it comes from.")
+            import est_vobill as _VI
+            why_locked = _VI.locked(model, inputs, sh, k)
+            if why_locked:
+                raise HTTPException(400, why_locked)
             if v is None:
                 inputs.get(sh, {}).pop(k, None)
                 continue
@@ -2865,10 +2875,13 @@ def _mirror_repair(fmt, inputs):
         rows = BE.added_rows(inputs, sh)
         if not rows:
             continue
+        all_rows = (inputs.get(sh) or {}).get("_rows") or []
         for r in sorted(rows):
             kind = rows[r][1]
             if kind not in ("line", "head"):
                 continue
+            if BE.row_opts(all_rows[rows[r][0]]).get("vo"):
+                continue                               # a VO block: the Summary has its one line for the block's TOTAL
             model = _bill_model(fmt, inputs)
             try:
                 _table(model, sh)
@@ -4047,3 +4060,6 @@ def export_bill(bid: int, token: str, format: str = "preview", embed: int = 0, d
         return StreamingResponse(buf, media_type="application/pdf", headers={"Content-Disposition": f"inline; filename={fname}.pdf"})
     base = f"/export/est/ipa/{bid}?token={token}"
     return HTMLResponse(BR.preview_html(signed_model(model, _signs(b), store), values, title, base + "&format=pdf", base + "&format=excel", inputs, embed=bool(embed), fname=fname + ".xlsx"))
+
+
+import est_vobill  # noqa: E402,F401  - a VO file put in full into the Amendment Log (04/12/2026)
