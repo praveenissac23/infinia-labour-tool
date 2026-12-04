@@ -111,6 +111,26 @@ ck("909 bill 10 as on live: step 4 shows 'Telecom fee | WIFBP2034577 | 260.00' a
    and fe["total"] == 260 and fe["cover"]["value"] == 260 and not fe["differs"], ([(x["desc"]["value"], x["amount"]["value"]) for x in fe["rows"]], fe["total"], fe["cover"]))
 ck("... the earlier bills' lines only in 'Claimed in earlier bills' (1,213.00), no 'From Previous Bill' line", abs(fe["earlier_total"] - 1213) < 0.005 and not any(x["desc"]["value"] == "From Previous Bill" for x in fe["rows"]), fe["earlier_total"])
 
+# ---- the same layout with "From Previous Bill" and "Sub-Total claimed in Previous Bills" shown (not hidden) ---------
+F2 = "/tmp/claude-0/bills/ipa-909-shown.xlsx"
+subprocess.run([sys.executable, os.path.join(HERE, "make_ipa_909_fees.py"), F2, "shown"], check=True, capture_output=True)
+c.post("/store/est/projects", headers=H, json={"code": "926", "name": "Villa 926", "client": "Test client"})
+pid2 = next(p["id"] for p in c.get("/store/est/meta", headers=H).json()["projects"] if p["code"] == "926")
+c.post("/store/est/ipa/format", headers=H, data={"project_id": str(pid2), "role": "previous"}, files={"file": ("926.xlsx", open(F2, "rb").read(), "application/octet-stream")})
+bid2 = c.post("/store/est/ipa/new", headers=H, json={"project_id": pid2}).json()["id"]
+bj = c.get(f"/store/est/ipa/bill/{bid2}", headers=H).json(); fe = bj["fees"][0]
+ck("rows 6 / 10 shown: a new bill claims nothing of the earlier bills (sub-total 0.00, cover 0.00)", (fe["total"] or 0) == 0 and (fe["cover"]["value"] or 0) == 0, (fe["total"], fe["cover"]))
+ck("... 'Sub-Total claimed in Previous Bills' is not one of this bill's lines", not any("Sub-Total" in str(x["desc"]["value"]) for x in fe["rows"]), [x["desc"]["value"] for x in fe["rows"]])
+empty = [x for x in fe["rows"] if not x["head"] and not x["desc"]["value"]]
+r1 = empty[0]["r"]
+bj = c.put(f"/store/est/ipa/bill/{bid2}", headers=H, json={"set": {SH: {f"{r1},2": "Telecom fee", f"{r1},3": "WIFBP2034577", f"{r1},4": 260}}}).json()
+c.post(f"/store/est/ipa/bill/{bid2}/rows", headers=H, json={"sheet": SH, "at": r1 + 1, "n": 1, "like": r1})
+bj = c.put(f"/store/est/ipa/bill/{bid2}", headers=H, json={"set": {SH: {f"{r1 + 1},2": "DEWA connection", f"{r1 + 1},3": "DW-1", f"{r1 + 1},4": 100}}}).json()
+fe = bj["fees"][0]
+b3 = db.get(EB.EstBill, bid2); db.refresh(b3); i3 = EB._inputs(b3); m3 = EB._bill_model(db.get(EB.EstBillFormat, b3.format_id), i3); v3 = BE.calculate(m3, i3)
+ck("... two lines typed: 360.00 on the sheet, step 4 and the cover - the earlier 1,213.00 never in it", fe["total"] == 360 and fe["cover"]["value"] == 360 and not fe["differs"], (fe["total"], fe["cover"], fe["differs"], i3[SH].get(f"{fe['total_row']},4")))
+ck("... no SN beside 'Sub-Total claimed in Previous Bills'", v3[SH].get("10,1") in (None, ""), v3[SH].get("10,1"))
+
 print("\nFAILED:" if FAIL else "\nALL PASS", FAIL)
 c.__exit__(None, None, None)
 sys.exit(1 if FAIL else 0)

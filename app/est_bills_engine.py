@@ -2095,6 +2095,8 @@ def fees_out(model):
         val = lambda r, c: (s["cells"].get(f"{r},{c}") or {}).get("v") if c else None
         for r in range(t["head_row"] + 1, t["total_row"]):
             d, ref, a = val(r, cols.get("desc")), val(r, cols.get("ref")), val(r, cols.get("amount"))
+            if fee_total_label(d):
+                continue                                 # "Sub-Total claimed in Previous Bills": kept as it is
             if r not in hid and any(x not in (None, "") for x in (d, ref, a)) and not (isinstance(d, str) and FEE_HEAD_RE.match(d) and a in (None, "")):
                 found.append({"sheet": t["sheet"], "desc": d, "ref": ref, "amount": a})
             for c in cols.values():
@@ -2184,16 +2186,20 @@ def first_bill(model, figures, today=None):
         if moved is None:                                   # a template read before 01/12/2026: its lines are in it
             lines = [] if not figures else [{"desc": cellv(sh, r, cols["desc"]), "ref": cellv(sh, r, cols["ref"]), "amount": cellv(sh, r, cols["amount"])}
                                              for r in range(t["head_row"] + 1, t["total_row"]) if r not in hid
+                                             and not fee_total_label(cellv(sh, r, cols["desc"]))
                                              and any(cellv(sh, r, cols[k]) not in (None, "") for k in ("desc", "ref", "amount"))
                                              and not (isinstance(cellv(sh, r, cols["desc"]), str) and FEE_HEAD_RE.match(cellv(sh, r, cols["desc"]))
                                                       and cellv(sh, r, cols["amount"]) in (None, ""))]
         else:
             lines = [x for x in moved if x.get("sheet", sh) == sh] if add else []
+        tot_rows = {r for r in range(t["head_row"] + 1, t["total_row"]) if fee_total_label(cellv(sh, r, cols["desc"]))}
         for r in range(t["head_row"] + 1, t["total_row"]):     # every line emptied (earlier bills' too)
+            if r in tot_rows:
+                continue
             for c in cols.values():
                 if c and cellv(sh, r, c) not in (None, ""):
                     put(sh, r, c, "")
-        free = [r for r in range(t["head_row"] + 1, t["total_row"]) if r not in hid]
+        free = [r for r in range(t["head_row"] + 1, t["total_row"]) if r not in hid and r not in tot_rows]
         need = max(len(lines), 1)
         if len(free) < need:                                # more lines than rows: rows put in above the total
             at = (free[-1] + 1) if free else t["head_row"] + 1
@@ -2331,13 +2337,16 @@ def roll_over(model, prev_inputs, prev_values, today=None):
         def has(r):
             return any(inputs.get(sh, {}).get(f"{r},{c}") not in (None, "") or (s["cells"].get(f"{r},{c}") or {}).get("v") not in (None, "")
                        for c in (t["cols"]["desc"], t["cols"]["ref"], t["cols"]["amount"]))
-        filled = [r for r in vis if has(r)]
+        desc_of = lambda r: inputs.get(sh, {}).get(f"{r},{t['cols']['desc']}", (s["cells"].get(f"{r},{t['cols']['desc']}") or {}).get("v"))
+        filled = [r for r in vis if has(r) and not fee_total_label(desc_of(r))]
         if not filled:
             continue
         inp = inputs.setdefault(sh, {})
         inp["_hide"] = sorted((hid - set(s.get("hidden_rows") or [])) | set(filled))
-        # new rows go in after the last line of last month's bill (before the empty row kept above the total)
-        at = filled[-1] + 1
+        # new rows go in after the last line of last month's bill (before the empty row kept above the total) - and
+        # below every earlier bill's line, hidden or not, so this bill's sub-total never takes them in (04/12/2026)
+        last_any = max([r for r in range(t["head_row"] + 1, t["total_row"]) if has(r) and not fee_total_label(desc_of(r))] or [filled[-1]])
+        at = max(filled[-1], last_any) + 1
         heads = [r for r in filled if (inputs.get(sh, {}).get(f"{r},{t['cols']['amount']}") in (None, "") and (s["cells"].get(f"{r},{t['cols']['amount']}") or {}).get("v") in (None, ""))]
         datas = [r for r in filled if r not in heads]
         like = [heads[-1] if heads else filled[-1], datas[-1] if datas else filled[-1]]
@@ -4192,6 +4201,12 @@ def with_pay_numbers(model, inputs):
 # heading ("IPA 10") with no line under it. The SN of the fees is the app's: 1, 2, 3 under each heading.
 # a heading names a bill with a number in it ("IPA 10", "IPA IPA 09" as the roll-over writes it when the bill number
 # cell reads "IPA 09", "Interim Payment Application 11") or reads "This bill"; "Bill of entry - customs" is a line
+def fee_total_label(d):
+    """A row of a fees table that is a total of its own ("Sub-Total claimed in Previous Bills", 909 APP C row 10):
+    never a fee line - not numbered, not typed over, not moved, not counted (04/12/2026)."""
+    return isinstance(d, str) and bool(re.search(r"\btotal\b", d, re.I))
+
+
 FEE_HEAD_RE = re.compile(r"^\s*(?:from\s+(?:the\s+)?(?:current|this|previous)\s+bill\b|this\s+bill\b|(?!bill\s+of\b)(?:ipa|bill|interim|payment\s+(?:application|certificate))\b(?=.*\d))", re.I)
 
 
@@ -4227,7 +4242,9 @@ def fee_rows(model, inputs, t):
         if r in hid:
             continue
         d, ref, a = (_eff(s, inp, r, cols[k]) if cols.get(k) else None for k in ("desc", "ref", "amount"))
-        if _empty(d) and _empty(ref) and (_empty(a) or _zero_formula(a)):
+        if fee_total_label(d):
+            out.append((r, "total"))
+        elif _empty(d) and _empty(ref) and (_empty(a) or _zero_formula(a)):
             out.append((r, "blank"))
         elif isinstance(d, str) and FEE_HEAD_RE.match(d) and _empty(ref) and (_empty(a) or a == 0):
             out.append((r, "head"))
@@ -4325,14 +4342,21 @@ def with_fee_totals(model, inputs):
         if isinstance(have, (int, float)) and abs(have - want) < 0.005:
             continue
         s_ = next(x for x in model["sheets"] if x["name"] == t["sheet"])
-        f = _eff(s_, ((inputs if out is None else out) or {}).get(t["sheet"]) or {}, t["total_row"], ac)
+        inp_ = ((inputs if out is None else out) or {}).get(t["sheet"]) or {}
+        hid = set(s_.get("hidden_rows") or []) | set(int(x) for x in inp_.get("_hide") or [])
+        # earlier bills' lines kept hidden in the table: this bill's sum starts below the last of them
+        old = [r for r in range(t["head_row"] + 1, t["total_row"]) if r in hid and not _empty(_eff(s_, inp_, r, ac))]
+        start = max([rows[0][0]] + [r + 1 for r in old])
+        if any(r < start for r, k in rows if k == "line"):
+            continue                                     # a line of this bill above an earlier one: not one range - left as it is
+        f = _eff(s_, inp_, t["total_row"], ac)
         m = re.fullmatch(r"\s*=\s*SUM\(\s*\$?[A-Z]{1,3}\$?(\d+)\s*(?::\s*\$?[A-Z]{1,3}\$?(\d+))?\s*\)\s*", str(f or ""), re.I)
-        if not m or int(m.group(1)) < rows[0][0]:
+        if not m or int(m.group(1)) < start:
             continue                                     # not a plain sum of this bill's rows: the consultant's own - left as it is
         col = get_column_letter(ac)
         if out is None:
             out = {kk: (dict(v) if isinstance(v, dict) else v) for kk, v in (inputs or {}).items()}
-        out.setdefault(t["sheet"], {})[f"{t['total_row']},{ac}"] = f"=SUM({col}{rows[0][0]}:{col}{t['total_row'] - 1})"
+        out.setdefault(t["sheet"], {})[f"{t['total_row']},{ac}"] = f"=SUM({col}{start}:{col}{t['total_row'] - 1})"
     return inputs if out is None else out
 
 

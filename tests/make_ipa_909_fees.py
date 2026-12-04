@@ -8,6 +8,7 @@ import sys, subprocess, os
 from openpyxl import load_workbook
 from openpyxl.styles import Border, Side, Font
 out = sys.argv[1] if len(sys.argv) > 1 else "/tmp/claude-0/bills/ipa-909.xlsx"
+shown = len(sys.argv) > 2 and sys.argv[2] == "shown"      # "From Previous Bill" (6) and its sub-total (10) not hidden
 subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), "make_ipa_with_appab.py"), out], check=True, capture_output=True)
 wb = load_workbook(out); th = Side(style="thin"); box = Border(left=th, right=th, top=th, bottom=th)
 del wb["APP B"]
@@ -36,7 +37,7 @@ for r in range(4, 30):
         b[f"{col}{r}"].border = box
     b[f"D{r}"].number_format = "#,##0.00"
 for r in range(5, 28):
-    b.row_dimensions[r].hidden = True
+    b.row_dimensions[r].hidden = not (shown and r in (6, 10))
 b.print_area = "A1:D29"
 wb.save(out)
 print("saved", out)

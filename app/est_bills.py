@@ -707,7 +707,10 @@ def _fees_total_of(db, bill):
         fmt = db.get(EstBillFormat, bill.format_id)
         inp = _inputs(bill)
         model = _bill_model(fmt, inp)
-        inp, values = _calc(model, inp)
+        if (bill.status or "Draft") in OPEN_STATUS:
+            inp, values = _calc(model, inp)
+        else:
+            values = BE.calculate(model, inp)             # a bill sent: its figures as it went out
         for t in model.get("map", {}).get("fees", []):
             v = values.get(t["sheet"], {}).get(f"{t['total_row']},{t['cols']['amount']}")
             tot += v if isinstance(v, (int, float)) else 0
@@ -1140,7 +1143,8 @@ def _fees(model, values, inputs):
                 # an earlier bill's line: the consultant's sheet keeps it hidden (not printed again) - shown on screen, read only
                 ev = {k: vals.get(f"{r},{c}") for k, c in cols.items()}
                 d = ev.get("desc")
-                if isinstance(d, str) and re.search(r"\btotal\b", d, re.I):
+                araw = inp.get(f"{r},{cols['amount']}", (s["cells"].get(f"{r},{cols['amount']}") or {}).get("f"))
+                if BE.fee_total_label(d) and (araw in (None, "") or "f" in (s["cells"].get(f"{r},{cols['amount']}") or {}) or str(araw).startswith("=")):
                     continue                     # "Sub-Total claimed in Previous Bills": a total, not a line
                 if any(v not in (None, "") for k, v in ev.items() if k != "sn"):
                     # a heading: "IPA 08", "From Current Bill (IPA No 01)", "From Previous Bill" - words only, no amount
@@ -1149,6 +1153,8 @@ def _fees(model, values, inputs):
                     ev["amount"] = ev["amount"] if isinstance(ev.get("amount"), (int, float)) else None
                     earlier.append(ev)
                 continue
+            if BE.fee_total_label(vals.get(f"{r},{cols['desc']}")):
+                continue                         # a total of its own in the table (shown on the sheet, not a line)
             row = {"r": r}
             for k, c in cols.items():
                 key = f"{r},{c}"
@@ -1592,7 +1598,6 @@ def _save_totals(b, model, values):
 def _calc(model, inputs):
     inputs = BE.with_pay_numbers(model, inputs)          # Sl No of the previous payments: always the app's (28/11/2026)
     inputs = BE.with_fee_numbers(model, inputs)          # SN of the authority fees: 1, 2, 3 under each heading (28/11/2026)
-    inputs = BE.with_fee_totals(model, inputs)           # "Sub-Total from Current Bill" takes every line in (04/12/2026)
     inputs = BE.with_words(model, inputs)
     inputs = BE.with_blanks(model, inputs)               # empty lines left out of every sheet, PDF and Excel
     return inputs, BE.calculate(model, inputs)
@@ -2604,6 +2609,8 @@ def save_bill(bid: int, payload: dict = Body(...), db: Session = Depends(get_db)
             except BE.BillError:
                 raise HTTPException(400, f"That formula cannot be read: {v}")
     _unhide_typed_fees(model, inputs, payload.get("set") or {})
+    if any(sh_ in (payload.get("set") or {}) for sh_ in {t["sheet"] for t in model.get("map", {}).get("fees", [])}):
+        inputs = BE.with_fee_totals(model, inputs)       # a fee typed: "Sub-Total from Current Bill" takes every line in (04/12/2026)
     mp = model.get("map", {})
     if payload.get("issue_date") and mp.get("issue_date"):
         try:
@@ -2785,6 +2792,8 @@ def add_rows(bid: int, payload: dict = Body(...), db: Session = Depends(get_db),
                 if m_:
                     moved[k] = f"=SUM({m_.group(1)}{m_.group(2)}:{m_.group(3)}{tr - 1})"
     model = _bill_model(fmt, inputs)
+    if any(t["sheet"] == sh for t in model.get("map", {}).get("fees", [])):
+        inputs = BE.with_fee_totals(model, inputs)       # a fee line put in: the sub-total takes it in (04/12/2026)
     inputs, values = _calc(model, inputs)
     b.inputs = json.dumps(inputs); b.updated_by = user.id
     _save_totals(b, model, values)
@@ -3129,6 +3138,7 @@ def remove_fee_line(bid: int, payload: dict = Body(...), db: Session = Depends(g
     else:
         inputs = new
     model = _bill_model(fmt, inputs)
+    inputs = BE.with_fee_totals(model, inputs)
     inputs, values = _calc(model, inputs)
     b.inputs = json.dumps(inputs); b.updated_by = user.id
     _save_totals(b, model, values)
