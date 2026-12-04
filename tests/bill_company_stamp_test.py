@@ -52,16 +52,13 @@ U = f"/export/est/ipa/{bid}"
 
 
 def pdf_pages():
-    import pypdf
-    r = pypdf.PdfReader(io.BytesIO(c.get(f"{U}?token={tok()}&format=pdf").content))
-    return r.pages
+    import pdfplumber                                   # in requirements.txt (GitHub has it)
+    with pdfplumber.open(io.BytesIO(c.get(f"{U}?token={tok()}&format=pdf").content)) as pdf:
+        return [len(p.images) for p in pdf.pages]
 
 
-def images_on(page):
-    try:
-        return len(page.images)
-    except Exception:
-        return 0
+def images_on(n):
+    return n
 
 
 before_pages = pdf_pages()
