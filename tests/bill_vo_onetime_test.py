@@ -8,7 +8,7 @@ warnings.filterwarnings("ignore")
 sys.path.insert(0, os.getcwd())
 HERE = os.path.dirname(os.path.abspath(__file__))
 os.makedirs("/tmp/claude-0/bills", exist_ok=True)
-F = "/tmp/claude-0/bills/ipa-908.xlsx"
+F = "/tmp/claude-0/bills/ipa-908-onetime.xlsx"          # its own file: tests run side by side
 subprocess.run([sys.executable, os.path.join(HERE, "make_ipa_908.py"), F], check=True, capture_output=True)
 import database, models, auth
 models.Base.metadata.create_all(database.engine)
@@ -41,6 +41,10 @@ fid = c.post("/store/est/ipa/format", headers=H, data={"project_id": str(pid), "
 c.post(f"/store/est/ipa/format/{fid}/fees", headers=H, json={"add": False})
 bid = c.post("/store/est/ipa/new", headers=H, json={"project_id": pid}).json()["id"]
 b = db.get(EB.EstBill, bid); b.status = "Returned to Prepared by"; db.commit()     # as 908 Interim Bill 9 is on live
+OT.VO908_CASE = {"label": "0", "format_id": b.format_id}
+OT.vo908_v03(database.SessionLocal)
+ck("another bill than the one checked (label): nothing imported", not any(ln.get("vo") for ln in next(x for x in c.get(f"/store/est/ipa/bill/{bid}", headers=H).json()["progress"] if x["sheet"] == "Amendment Log")["lines"]))
+OT.VO908_CASE = {"label": str(b.label).strip(), "format_id": b.format_id}
 due0 = c.get(f"/store/est/ipa/bill/{bid}", headers=H).json()["total_due"]
 OT.vo908_v03(database.SessionLocal)
 bj = c.get(f"/store/est/ipa/bill/{bid}", headers=H).json()
@@ -61,6 +65,8 @@ v = db.query(E.EstVariation).filter(E.EstVariation.project_id == pid, E.EstVaria
 v.status, v.approved_amount = "Approved", 97585.65; db.commit()
 bj = c.get(f"/store/est/ipa/bill/{bid}", headers=H).json()
 t = next(x for x in bj["progress"] if x["sheet"] == "Amendment Log")
+import est_bills as _EB
+ck("the import's undo label is not left over for later changes", _EB._WHY.get() is None, _EB._WHY.get())
 ck("V03 approved in the register: its lines count (03.8 = 38,625.00) and take %", next(ln for ln in t["lines"] if ln["item"] == "03.8")["amount"] == 38625 and not next(ln for ln in t["lines"] if ln["item"] == "03.8").get("locked"))
 print("\nFAILED:" if FAIL else "\nALL PASS", FAIL)
 c.__exit__(None, None, None)

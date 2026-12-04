@@ -357,6 +357,9 @@ def template_fees_strip(SessionLocal):
         db.close()
 
 
+VO908_CASE = {"label": "9", "format_id": 86}           # the bill and format it was checked against (908 Interim Bill 9)
+
+
 def vo908_v03(SessionLocal):
     """908: VO-03 (IC/908/VOR-03/26, 21 items, 97,585.65) put in full into the Amendment Log of the bill being made
     (04/12/2026, asked for by the office with the file 908_-V03-_Additional_works_R5.xlsx) - exactly as "Import VO
@@ -371,6 +374,7 @@ def vo908_v03(SessionLocal):
         import estimation as E
         import est_bills as EB
         import est_vobill as VB
+        import est_bills_engine as BE
         p = db.query(E.EstProject).filter(E.EstProject.code == "908").first()
         if not p:
             return                                       # not this database (a test copy)
@@ -380,8 +384,19 @@ def vo908_v03(SessionLocal):
             _note(db, f"908 VO-03 NOT imported (nothing changed): {'no V03 in the register' if not v else f'{len(bills)} bills being made'}")
             return
         b = bills[0]
+        if str(b.label).strip() != VO908_CASE["label"] or b.format_id != VO908_CASE["format_id"]:
+            _note(db, f"908 VO-03 NOT imported (nothing changed): the bill being made is {b.label} on format {b.format_id}, not Interim Bill 9 - use Import VO file")
+            return
         fmt = db.get(EB.EstBillFormat, b.format_id)
         inputs = EB._inputs(b)
+        import re as _re
+        model = EB._bill_model(fmt, inputs)
+        am = VB.amend_table(model)
+        vals = BE.calculate(model, inputs).get(am["sheet"], {}) if am else {}
+        if any(isinstance(x, str) and _re.search(r"\bVO-?\s*0?3\b|VOR-?\s*0?3|\bV0?3\b", x, _re.I) for x in vals.values()):
+            db.add(models.Setting(key=key, value="VO-03 already typed on the bill")); db.commit()
+            _note(db, "908 VO-03 NOT imported: the Amendment Log already has a VO-03 (typed by hand) - nothing changed")
+            return
         data = json.load(open(os.path.join(DEPLOY, "vo908_v03_r5.json")))
         parsed = data["parsed"]
         parsed["cover"]["date"] = dt.date.fromisoformat(parsed["cover"]["date"]) if parsed["cover"].get("date") else None
@@ -390,16 +405,24 @@ def vo908_v03(SessionLocal):
             if pv["mode"] != "new":
                 db.add(models.Setting(key=key, value="already on the bill")); db.commit()
                 return
-            EB._why(f"VO-03 imported ({pv['count']} lines)", "work", pv["sheet"])
+            # first on a copy: the Summary line must land on APP A-Summary, as checked for this bill
+            _i, where, _a = VB.insert_block(fmt, json.loads(json.dumps(inputs)), pv)
+            if not where or where[0] != "APP A-Summary":
+                raise ValueError(f"the summary line would go on {where[0] if where else 'no sheet'}, not APP A-Summary")
             VB.apply(db, b, fmt, pv, None, "Office (from the VO-03 file)")
         except Exception as e:
             db.rollback()
-            _note(db, f"908 VO-03 NOT imported (nothing changed): {getattr(e, 'detail', None) or type(e).__name__}")
+            _note(db, f"908 VO-03 NOT imported (nothing changed): {getattr(e, 'detail', None) or e}")
             return
         db.add(models.Setting(key=key, value="1"))
         db.commit()
         print(f"908 VO-03 imported into bill {b.id} ({pv['count']} lines, {pv['total']:,.2f}, {pv['state']})")
     finally:
+        try:
+            import est_bills as EB
+            EB._WHY.set(None)                            # the undo label of this import is not left for later changes
+        except Exception:
+            pass
         db.close()
 
 
