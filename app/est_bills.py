@@ -2687,6 +2687,18 @@ def delete_bill(bid: int, db: Session = Depends(get_db), user: models.User = E.V
     return {"ok": True}
 
 
+def _shift_other_sheets(inputs, sh, at, n):
+    """Formulas typed on the other sheets that point at `sh` (the Summary line ='Amendment Log'!F45 a VO import put
+    in) follow the rows put in on `sh`, as the format's own formulas do (04/12/2026)."""
+    for osh, inp in list(inputs.items()):
+        if osh == sh or osh.startswith("_") or not isinstance(inp, dict):
+            continue
+        for k, v in list(inp.items()):
+            if not k.startswith("_") and isinstance(v, str) and v.startswith("=") and sh.lower() in v.lower():
+                inp[k] = "=" + BE.shift_formula(v[1:], osh, sh, at, n)
+    return inputs
+
+
 @router.post("/store/est/ipa/bill/{bid}/rows")
 def add_rows(bid: int, payload: dict = Body(...), db: Session = Depends(get_db), user: models.User = E.VIEW):
     """Lines put into a table of the bill, as the office would insert rows in Excel: {"sheet", "at": row, "n": 1}.
@@ -2709,6 +2721,7 @@ def add_rows(bid: int, payload: dict = Body(...), db: Session = Depends(get_db),
     moved = BE.shift_inputs(inputs.get(sh) or {}, sh, at, n)
     moved.setdefault("_rows", []).append([at, n] + ([like] if like else []))
     inputs[sh] = moved
+    inputs = _shift_other_sheets(inputs, sh, at, n)
     # a sub-total typed for this bill's lines grows to take the new rows in
     for t in model["map"].get("fees", []):
         if t["sheet"] == sh and t["head_row"] < at <= t["total_row"]:
@@ -2797,7 +2810,9 @@ def _mirrors(model, sh, inputs=None):
             r, cc = (int(x) for x in k.split(","))
             rows.setdefault(int(m.group(2)), set()).add(r)
             cols.setdefault(cc, []).append(BE.column_index_from_string(m.group(1)))
-        if len(rows) >= 3:
+        t_ = next((x for x in model.get("map", {}).get("progress", []) if x["sheet"] == sh), None)
+        line_rows = {ln["r"] for ln in t_["lines"]} if t_ else set()
+        if len([r for r in rows if r in line_rows]) >= 3:   # copies of the lines - not a line per block reading its TOTAL (908)
             out[s["name"]] = {"rows": rows, "cols": {cc: max(set(v), key=v.count) for cc, v in cols.items()}}
     return out
 
@@ -2941,6 +2956,7 @@ def add_line(bid: int, payload: dict = Body(...), db: Session = Depends(get_db),
     if kind == "head":
         moved["_heads"] = sorted(set(moved.get("_heads") or []) | {at})
     inputs[sh] = moved
+    inputs = _shift_other_sheets(inputs, sh, at, 1)
     for osh, inp in list(inputs.items()):             # sub-totals typed for the bill take the new line in too
         if kind != "line" or osh.startswith("_") or not isinstance(inp, dict):
             continue

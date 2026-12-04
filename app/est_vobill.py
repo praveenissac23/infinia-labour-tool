@@ -204,7 +204,8 @@ def read(db, b, fmt, inputs, data, filename, var_id, sheet=""):
         raise HTTPException(400, f"The items add up to {_money(parsed['sum'])}, the file's GRAND TOTAL is {_money(grand)} - "
                                  f"a difference of {_money(parsed['sum'] - grand)}. Nothing was imported; check the file.")
     if cov.get("total") is not None and abs(cov["total"] - grand) > 0.01:
-        warns.append(f"The cover says {_money(cov['total'])}, the BOQ's GRAND TOTAL {_money(grand)} - the BOQ is used.")
+        raise HTTPException(400, f"The cover says {_money(cov['total'])}, the BOQ's GRAND TOTAL is {_money(grand)} - a difference of "
+                                 f"{_money(grand - cov['total'])}. Nothing was imported; check the file.")
     model = EB._bill_model(fmt, inputs)
     t = amend_table(model, sheet)
     if not t:
@@ -243,19 +244,32 @@ def read(db, b, fmt, inputs, data, filename, var_id, sheet=""):
                     claimed.append(f"{ref}: {pv * 100:g}% already claimed - its previous amount moves with the new amount")
         added = [ref for ref in new_lines if ref not in old["lines"]]
         gone = [ref for ref in old["lines"] if ref not in new_lines and not old["lines"][ref].get("omitted")]
+        for ref in gone:                                  # a line billed before that the new revision drops
+            r = where["lines"].get(ref)
+            pv_ = vals.get(f"{r},{t['prev_c']}") if r else None
+            if isinstance(pv_, (int, float)) and pv_:
+                amt = (old["lines"][ref].get("amount") or 0) * pv_
+                claimed.append(f"{ref} was claimed {pv_ * 100:g}% ({_money(amt)}) in earlier bills - omitting it takes {_money(amt)} back on this bill")
         diff = {"changed": changed, "added": added, "omitted": gone, "same": len(new_lines) - len(changed) - len(added)}
+        if old.get("state") == "approved" and state != "approved":
+            billed = [ref for ref, r in where["lines"].items() if isinstance(vals.get(f"{r},{t['prev_c']}"), (int, float)) and vals.get(f"{r},{t['prev_c']}")]
+            if billed:
+                raise HTTPException(400, f"VO-{vo:02d} was billed as approved ({len(billed)} lines claimed in earlier bills), but {v.ref} now says "
+                                         f"{v.status} in the register - set it back to Approved before importing this revision. Nothing was imported.")
         warns += claimed
         if not (changed or added or gone) and state == old.get("state"):
             warns.append(f"VO-{vo:02d} is already on this bill exactly as in this file - nothing would change.")
     reg = []
-    absorbed = round(sum((ln["qty"] or 1) * (ln["rate"] or 0) for g in groups for ln in g["lines"] if ln["absorbed"]), 2)
+    absorbed = round(sum((1 if ln["qty"] is None else ln["qty"]) * (ln["rate"] or 0) for g in groups for ln in g["lines"] if ln["absorbed"]), 2)
     if state == "awaiting" and abs((v.submitted_amount or 0) - grand) > 0.005:
         reg.append({"field": "submitted_amount", "label": "Submitted", "from": v.submitted_amount or 0, "to": round(grand, 2)})
     if state != "absorbed" and abs((v.absorbed_amount or 0) - absorbed) > 0.005:
         reg.append({"field": "absorbed_amount", "label": "Absorbed", "from": v.absorbed_amount or 0, "to": absorbed})
-    if state == "approved" and abs((v.approved_amount or 0) - grand) > 0.01:
-        warns.append(f"{v.ref} is approved at {_money(v.approved_amount or 0)} in the register, the file comes to {_money(grand)} - "
-                     "the file's lines are used; check the approved revision.")
+    if state == "approved" and v.approved_amount and abs(v.approved_amount - grand) > 0.01:
+        raise HTTPException(400, f"{v.ref} is approved at {_money(v.approved_amount)} in the register, the file comes to {_money(grand)} - "
+                                 "import the approved revision of the file, or correct the register first. Nothing was imported.")
+    if reg:
+        warns.append("Undo puts the bill back; the register figures below stay as changed (correct them under Variations if needed).")
     head = f"VO-{vo:02d} – {(cov.get('subject') or v.title or '').strip().upper()}" + (f" ({cov['ref']})" if cov.get("ref") else "")
     return {"sheet": sh, "vo": vo, "head": head, "var_id": v.id, "var_ref": v.ref, "var_status": v.status, "state": state,
             "file": filename, "cover": {**cov, "date": _ddmmyyyy(cov.get("date"))}, "groups": groups, "count": parsed["count"],
@@ -449,7 +463,8 @@ def insert_block(fmt, inputs, pv):
         raise HTTPException(400, f"{sh} has no line to model the new lines on.")
     line_like = lines[-1]
     head_like = hs[-1] if hs else line_like
-    tot_like = end if re.search(r"\btotal\b", _row_words(vals, s, end, (t.get("amount_c") or 3) - 1), re.I) else None
+    is_tot = lambda r: r > t["head_row"] and re.search(r"\btotal\b", _row_words(vals, s, r, (t.get("amount_c") or 3) - 1), re.I)
+    tot_like = (at - 1) if is_tot(at - 1) else (end if is_tot(end) else None)   # the TOTAL just above the new block
     zero = [c for c in (t["prev_c"], t.get("cur_c"), t["tot_c"]) if c]
     lopts = {"kind": "line", "last_c": t.get("last_c") or s["maxc"], "zero": zero, "vo": vo}
     specs, plan = [(head_like, {"kind": "head", "vo": vo})], [("head", pv["head"])]
@@ -486,11 +501,16 @@ def insert_block(fmt, inputs, pv):
                 txt_c = next((c for c in range(1, (t.get("amount_c") or 3)) if re.search(r"\btotal\b", _txt(vals.get(f"{tot_like},{c}")), re.I)), tc)
                 put[f"{r},{txt_c}"] = "TOTAL"
                 for c in range(1, (t.get("last_c") or s["maxc"]) + 1):
-                    cl = s["cells"].get(f"{tot_like},{c}") or {}
-                    f = (inputs[sh].get(f"{tot_like},{c}") if isinstance(inputs[sh].get(f"{tot_like},{c}"), str) and str(inputs[sh].get(f"{tot_like},{c}")).startswith("=") else None) or ("=" + cl["f"] if "f" in cl else None)
-                    if not f:
+                    cl = s["cells"].get(f"{tot_like},{c}") or {}          # the format's cell: where it was before the rows went in
+                    tot_now = tot_like + len(specs) if tot_like >= at else tot_like
+                    typed = inputs[sh].get(f"{tot_now},{c}")              # a typed cell: already moved with the rows
+                    if isinstance(typed, str) and typed.startswith("="):
+                        f, frm = typed, tot_now
+                    elif "f" in cl:
+                        f, frm = "=" + cl["f"], tot_like
+                    else:
                         continue
-                    nf = "=" + _retarget(f[1:], sh, tot_like, r, first_line, last_line)
+                    nf = "=" + _retarget(f[1:], sh, frm, r, first_line, last_line)
                     if "/" in nf:
                         nf = f"=IFERROR({nf[1:]},0)"        # 0 % of an amount still 0.00 (awaiting approval) - not #DIV/0!
                     put[f"{r},{c}"] = nf
@@ -501,8 +521,30 @@ def insert_block(fmt, inputs, pv):
     put["_heads"] = sorted(heads)
     inputs[sh] = put
     label = re.sub(r"\s*\([^)]*\)\s*$", "", pv["head"])
+    # the sheet's own GRAND TOTAL (=F9+F14+F17) takes the block's TOTAL in too
+    n = len(specs)
+    g_old = next((r for r in range(end + 1, s["maxr"] + 1) if re.search(r"grand\s*total|net\s*total", _row_words(vals, s, r, (t.get("amount_c") or 3) - 1), re.I)), None)
+    grand_done, g_now = False, None
+    if g_old is not None:
+        g_now = g_old + n if g_old >= at else g_old
+        for c in range(1, (t.get("last_c") or s["maxc"]) + 1):
+            typed = inputs[sh].get(f"{g_now},{c}")
+            cl = s["cells"].get(f"{g_old},{c}") or {}
+            if isinstance(typed, str) and typed.startswith("="):
+                f = typed[1:]
+            elif "f" in cl:
+                f = BE.shift_formula(cl["f"], sh, sh, at, n)
+            else:
+                continue
+            if "/" in f or not re.search(r"\b%s\$?\d+" % BE.get_column_letter(c), f):
+                continue                                  # a % (=J/F) works itself out; only the column's own amounts are added
+            inputs[sh][f"{g_now},{c}"] = f"={f}+{BE.get_column_letter(c)}{T}"
+            grand_done = True
     inputs, where = _link_summary(fmt, inputs, sh, T, above_total, label, vo)
-    return inputs, where, at
+    if not where and not grand_done:
+        raise HTTPException(400, f"On this bill's format nothing reads the {sh}'s block totals (no summary line, no GRAND TOTAL) - "
+                                 "the VO would not reach the cover or TOTAL DUE. Nothing was imported.")
+    return inputs, where or (sh, g_now), at
 
 
 def revise_block(fmt, inputs, pv, meta):
@@ -656,8 +698,7 @@ def locked(model, inputs, sh, key):
     r, c = (int(x) for x in key.split(","))
     if c not in {t["prev_c"], t.get("cur_c"), t["tot_c"], t.get("amount_c")}:
         return None
-    vals = BE.calculate(model, inputs).get(sh, {})
-    ref = _txt(vals.get(f"{r},{t['item_c']}")) if t.get("item_c") else ""
+    ref = _txt((inputs.get(sh) or {}).get(f"{r},{t['item_c']}")) if t.get("item_c") else ""   # the Ref typed by the import
     for m in metas:
         x = m["lines"].get(ref)
         if x is None:
@@ -704,9 +745,10 @@ async def vo_read(bid: int, var_id: int = Form(...), file: UploadFile = File(...
     b = _bill_for_change(db, bid, user)
     fmt = EB._get(db, EB.EstBillFormat, b.format_id)
     data = await file.read()
-    if len(data) > 20 * 1024 * 1024:
-        raise HTTPException(400, "That file is too big for a VO (over 20 MB).")
-    pv = read(db, b, fmt, EB._inputs(b), data, file.filename or "", var_id, sheet)
+    if len(data) > 8 * 1024 * 1024:
+        raise HTTPException(400, "That file is too big for a VO (over 8 MB) - save it without pictures and try again.")
+    from starlette.concurrency import run_in_threadpool      # not on the server's main loop: others keep working
+    pv = await run_in_threadpool(read, db, b, fmt, EB._inputs(b), data, file.filename or "", var_id, sheet)
     now = time.time()
     for k in [k for k, x in _TOKENS.items() if now - x["at"] > 1800]:
         _TOKENS.pop(k, None)
@@ -778,6 +820,4 @@ def vo_import(bid: int, payload: dict = Body(...), db: Session = Depends(get_db)
     users = {u.id: (u.full_name or u.username) for u in db.query(models.User).all()}
     out = EB._bill_out(b, fmt, model, values, inputs, users, EB._sig_store(db))
     out["vo_done"] = {"vo": vo, "lines": pv["count"], "total": pv["total"], "summary": bool(where) or bool(old), "mode": "revision" if old else "new"}
-    if not where and not old:
-        out["vo_done"]["warn"] = "No Summary line reads the Amendment Log's totals on this format - check the VO reaches the cover."
     return out

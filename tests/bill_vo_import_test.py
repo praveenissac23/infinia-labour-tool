@@ -12,7 +12,8 @@ os.makedirs("/tmp/claude-0/bills", exist_ok=True)
 B = "/tmp/claude-0/bills/"
 subprocess.run([sys.executable, os.path.join(HERE, "make_ipa_908.py"), B + "ipa-908.xlsx"], check=True, capture_output=True)
 subprocess.run([sys.executable, os.path.join(HERE, "make_vo_908b.py"), B + "vo-908-real.xlsx"], check=True, capture_output=True)
-for args, name in ((["908"], "vo-908"), (["913"], "vo-913"), (["908", "r6"], "vo-908-r6")):
+for args, name in ((["908"], "vo-908"), (["913"], "vo-913"), (["908", "r6"], "vo-908-r6"), (["908", "vo5"], "vo-908-05"),
+                   (["908", "vo4"], "vo-908-04"), (["908", "summary"], "vo-908-summary")):
     subprocess.run([sys.executable, os.path.join(HERE, "make_vo_908.py"), B + name + ".xlsx"] + args, check=True, capture_output=True)
 import database, models, auth
 models.Base.metadata.create_all(database.engine)
@@ -217,6 +218,55 @@ ln4 = [ln for g in pv.get("groups", []) for ln in g["lines"]][3] if pv.get("grou
 ck("the real layout: 21 items, 97,585.648 = GRAND TOTAL, the descriptions read from the merged B:C, the sheet's title as sub-heading",
    pv.get("count") == 21 and abs(pv.get("sum", 0) - 97585.648) < 1e-6 and ln4.get("desc", "").endswith("Location : GF - Room 4")
    and pv["groups"][0]["title"] == "VARIATION FOR ADDITIONAL WORK & EXTENDED PRELIMINARIES" and pv["cover"]["total"] == 97585.648, {k: pv.get(k) for k in ("count", "sum", "detail")})
+
+# ---- review 04/12/2026: VO order, + Line after a VO, guards on revisions and the register -------------------------
+for ref in ("V04", "V05"):
+    v_ = E.EstVariation(project_id=pid, seq=int(ref[1:]), ref=ref, title="VARIATION FOR ADDITIONAL WORK", status="Approved",
+                        submitted_amount=97585.65, approved_amount=97585.65)
+    db.add(v_); db.commit(); vs[ref] = v_.id
+for name, ref in (("vo-908-05", "V05"), ("vo-908-04", "V04")):
+    pv = rd(name, vs[ref]).json()
+    r = c.post(f"/store/est/ipa/bill/{bid}/vo/import", headers=H, json={"token": pv.get("token")})
+    ck(f"{ref} imported", r.status_code == 200, r.text[:300])
+bj = bill()
+items = [ln["item"] for ln in table(bj)["lines"] if ln.get("vo")]
+ck("VO order kept: VO-04 put in after VO-03 and before VO-05", items.index("04.1") > items.index("03.19") and items.index("05.1") > items.index("04.19"), items[::7])
+model, values, inputs = sheet_vals()
+sr = summary_rows(model, values)
+labels = [(x[1], str(x[2])[:5]) for x in sr if str(x[2]).startswith("VO-")]
+ck("APP A-Summary: D VO-03, E VO-04, F VO-05", labels == [("D", "VO-03"), ("E", "VO-04"), ("F", "VO-05")], labels)
+due1 = bj["total_due"]
+l41 = next(ln for ln in table(bj)["lines"] if ln["item"] == "04.1")
+r = c.put(f"/store/est/ipa/bill/{bid}", headers=H, json={"set": {AM: {l41["tot_key"]: 0.5}}})
+model, values, inputs = sheet_vals()
+e = next(x for x in summary_rows(model, values) if str(x[2]).startswith("VO-04"))
+ck("a VO put in before a later VO bills its %: VO-04 This bill 1,750.00, TOTAL DUE up", abs((values[SM].get(f"{e[0]},8") or 0) - 1750) < 0.005 and r.json()["total_due"] > due1, (values[SM].get(f"{e[0]},8"), r.json().get("total_due"), due1))
+grand_a = next(x[3] for x in summary_rows(model, values) if x[2] == "GRAND TOTAL")
+l419 = next(ln for ln in table(bill())["lines"] if ln["item"] == "04.19")
+r = c.post(f"/store/est/ipa/bill/{bid}/line", headers=H, json={"sheet": AM, "kind": "line", "after": l419["r"], "values": {"item": "04.22", "desc": "Extra", "amount": 1000}})
+model, values, inputs = sheet_vals()
+sr = summary_rows(model, values)
+e = next(x for x in sr if str(x[2]).startswith("VO-04"))
+grand_b = next(x[3] for x in sr if x[2] == "GRAND TOTAL")
+ck("+ Line after a VO's last line: the Summary still reads the VO's TOTAL (98,585.65), GRAND TOTAL up by 1,000.00",
+   r.status_code == 200 and abs(e[3] - 98585.65) < 0.005 and abs(grand_b - grand_a - 1000) < 0.005 and len([x for x in sr if x[1] == "A"]) == 1, (r.status_code, e, grand_a, grand_b))
+l320 = next(ln for ln in table(bill())["lines"] if ln["item"] == "03.20")
+c.put(f"/store/est/ipa/bill/{bid}", headers=H, json={"set": {AM: {l320["prev_key"]: 1.0}}})
+pv = rd("vo-908", vs["V03"]).json()
+ck("a revision dropping a line claimed before: said in the preview with the amount taken back",
+   any("03.20 was claimed 100%" in w and "1,250.00" in w for w in pv.get("warnings", [])), pv.get("warnings"))
+db_v.status = "Submitted"; db.commit()
+r = rd("vo-908", vs["V03"])
+ck("a revision while the register is back at Submitted, with lines already claimed: refused", r.status_code == 400 and "set it back to Approved" in r.json()["detail"], r.text)
+db_v.status, db_v.approved_amount = "Approved", 90000; db.commit()
+r = rd("vo-908", vs["V03"])
+ck("approved at 90,000.00 in the register, the file 97,585.65: refused", r.status_code == 400 and "90,000.00" in r.json()["detail"], r.text)
+db_v.approved_amount = 97585.65; db.commit()
+pv = rd("vo-908-summary", vs["V03"]).json()
+ck("a file with a Summary sheet of its BOQ: the items counted once (21, 97,585.65)", pv.get("count") == 21 and abs(pv.get("total", 0) - 97585.65) < 0.005, {k: pv.get(k) for k in ("count", "total", "detail")})
+wb = openpyxl.load_workbook(B + "vo-908.xlsx"); wb["VOR-03"]["D10"] = 95000; wb.save(B + "vo-908-cover.xlsx")
+r = rd("vo-908-cover", vs["V03"])
+ck("the cover's total not the BOQ's GRAND TOTAL: stopped", r.status_code == 400 and "95,000.00" in r.json()["detail"], r.text)
 
 # ---- only a bill being made ---------------------------------------------------------------------------------------
 b = db.get(EB.EstBill, bid); db.refresh(b); b.status = "Approved"; db.commit()

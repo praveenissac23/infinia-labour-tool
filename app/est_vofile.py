@@ -209,9 +209,12 @@ def read_vo(data, name=""):
         raise VOError("That file cannot be read - upload the VO / VOR Excel file (.xlsx).")
     cover = None
     groups, grand = [], None
+    boq_named = [ws.title for ws in wb_v.worksheets if ws.sheet_state == "visible" and re.match(r"\s*(v\.?o\.?r?\s*-?\s*\d|boq|bill\s*of\s*quant)", ws.title, re.I)]
     for ws in wb_v.worksheets:
-        if INTERNAL.match(ws.title) or ws.sheet_state != "visible":
-            continue
+        if INTERNAL.match(ws.title) or ws.sheet_state != "visible" or re.match(r"\s*(summary|abstract|collection)", ws.title, re.I):
+            continue                                      # a summary of the BOQ would count every item twice
+        if boq_named and ws.title not in boq_named and not re.search(r"\bVOR\b|VOR-?\d|cover", ws.title, re.I):
+            continue                                      # the file names its BOQ sheets (VO-03): only those
         if re.search(r"\bVOR\b|VOR-?\d|cover", ws.title, re.I) and cover is None:
             cover = _cover(ws)
             continue
@@ -229,7 +232,7 @@ def read_vo(data, name=""):
     items = [ln for g in groups for ln in g["lines"]]
     return {"cover": cover, "groups": groups, "grand": grand, "count": len(items),
             "sum": round(sum(ln["amount"] or 0 for ln in items), 6),
-            "absorbed": round(sum((ln["qty"] or 1) * (ln["rate"] or 0) for ln in items if ln["absorbed"]), 2)}
+            "absorbed": round(sum((1 if ln["qty"] is None else ln["qty"]) * (ln["rate"] or 0) for ln in items if ln["absorbed"]), 2)}
 
 
 def project_of(ref):

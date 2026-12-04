@@ -8,17 +8,19 @@ import openpyxl
 out = sys.argv[1] if len(sys.argv) > 1 else "/tmp/claude-0/bills/908-V03-R5.xlsx"
 proj = sys.argv[2] if len(sys.argv) > 2 else "908"
 r6 = len(sys.argv) > 3 and sys.argv[3] == "r6"       # the next revision: item 2 re-priced, 18 dropped, 20 new
+NO = sys.argv[3][2:].zfill(2) if len(sys.argv) > 3 and sys.argv[3].startswith("vo") else "03"   # vo5: the same items as VO-05
+summ = len(sys.argv) > 3 and sys.argv[3] == "summary"  # with a Summary sheet of the BOQ beside it
 wb = openpyxl.Workbook()
-c = wb.active; c.title = "VOR-03"
+c = wb.active; c.title = f"VOR-{NO}"
 c["B2"] = "VARIATION ORDER REQUEST"
 c["B4"], c["D4"] = "Project", "Proposed (G+1+R) Residential Villa on Plot No. 3471008 (VE-223)"
-c["B5"], c["D5"] = "VO No.", "03"
-c["B6"], c["D6"] = "Ref", f"IC/{proj}/VOR-03/26"
+c["B5"], c["D5"] = "VO No.", NO
+c["B6"], c["D6"] = "Ref", f"IC/{proj}/VOR-{NO}/26"
 c["B7"], c["D7"] = "Date", "21/10/2026"
 c["B8"], c["D8"] = "Subject", "VARIATION FOR ADDITIONAL WORK"
 c["B10"], c["D10"] = "Total cost (excl. VAT)", 97585.65
 c["B11"], c["D11"] = "EOT", "90 days"
-b = wb.create_sheet("VO-03")
+b = wb.create_sheet(f"VO-{NO}")
 b["A1"] = "ADDITIONAL WORKS"
 for col, t in zip("ABCDEFGHIJ", ["Sl. No.", "Item Description", "Qty", "Unit", "Rate (AED)", "Amount (AED)", "", "Cost", "Factor", "Analysis"]):
     b[f"{col}3"] = t
@@ -64,6 +66,11 @@ for row in b.iter_rows(min_row=4, max_row=r - 1):
 need = round(97585.65 - tot, 6)
 b[f"A{r}"], b[f"B{r}"], b[f"C{r}"], b[f"D{r}"], b[f"E{r}"], b[f"F{r}"] = 19, "Contractor's overheads on added works", 1, "LS", need, need; r += 1
 b[f"B{r}"], b[f"F{r}"] = "GRAND TOTAL", 97585.65
+if summ:
+    sm = wb.create_sheet("Summary", 1)
+    sm["A2"], sm["B2"], sm["C2"] = "Sl. No.", "Description", "Amount"
+    sm["A3"], sm["B3"], sm["C3"] = 1, "Additional works", 97585.65
+    sm["B4"], sm["C4"] = "GRAND TOTAL", 97585.65
 sd = wb.create_sheet("SD"); sd["A1"], sd["B2"] = "LOAD SUMMARY", 123456
 ms = wb.create_sheet("MS"); ms["A1"], ms["B2"] = "MEASUREMENT & RATE ANALYSIS", 999999
 wb.save(out)
