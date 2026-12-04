@@ -1651,7 +1651,8 @@ def _text(s, r, c):
     return v if isinstance(v, str) else ""
 
 
-MAP_VERSION = 6          # 5: the item / unit / last column of each progress table; 6: fees on a hidden sheet the cover uses
+MAP_VERSION = 7          # 5: the item / unit / last column of each progress table; 6: fees on a hidden sheet the cover uses
+                         # 7: the fees' total for the current bill, not "claimed in previous bills" (909 APP C)
 MODEL_VERSION = 4          # what read_format keeps: 3 = the sheet's default sizes and its print set-up
 
 
@@ -1825,8 +1826,14 @@ def find_inputs(model):
             if not (ref_c and amt_c) or (not s.get("visible", True) and name not in used_hidden) \
                     or any(p["sheet"] == name and p["head_row"] == r for p in out["payments"]):
                 continue
-            total_r = next((rr for rr in range(r + 1, min(r + 60, s["maxr"]) + 1)
-                            if any(re.search(r"\btotal\b", _text(s, rr, cc), re.I) for cc in range(1, amt_c))), None)
+            tots = [rr for rr in range(r + 1, min(r + 60, s["maxr"]) + 1)
+                    if any(re.search(r"\btotal\b", _text(s, rr, cc), re.I) for cc in range(1, amt_c))]
+            # the table's total for THIS bill: 909 APP C has "Sub-Total claimed in Previous Bills" (row 10) above the
+            # earlier bills' lines and "Sub - Total from Current Bill" (row 29) - the second one (04/12/2026)
+            words = lambda rr: " ".join(_text(s, rr, cc) for cc in range(1, amt_c))
+            total_r = next((rr for rr in tots if re.search(r"current|this\s+bill", words(rr), re.I)), None) \
+                or next((rr for rr in tots if not re.search(r"previous|earlier|claimed\s+in", words(rr), re.I)), None) \
+                or (tots[0] if tots else None)
             if not total_r:
                 continue
             cols = {"desc": c, "ref": ref_c, "amount": amt_c}
@@ -4185,7 +4192,7 @@ def with_pay_numbers(model, inputs):
 # heading ("IPA 10") with no line under it. The SN of the fees is the app's: 1, 2, 3 under each heading.
 # a heading names a bill with a number in it ("IPA 10", "IPA IPA 09" as the roll-over writes it when the bill number
 # cell reads "IPA 09", "Interim Payment Application 11") or reads "This bill"; "Bill of entry - customs" is a line
-FEE_HEAD_RE = re.compile(r"^\s*(?:this\s+bill\b|(?!bill\s+of\b)(?:ipa|bill|interim|payment\s+(?:application|certificate))\b(?=.*\d))", re.I)
+FEE_HEAD_RE = re.compile(r"^\s*(?:from\s+(?:the\s+)?(?:current|this|previous)\s+bill\b|this\s+bill\b|(?!bill\s+of\b)(?:ipa|bill|interim|payment\s+(?:application|certificate))\b(?=.*\d))", re.I)
 
 
 def _eff(s, inp, r, c):
@@ -4290,6 +4297,42 @@ def with_fee_numbers(model, inputs):
             if out is None:
                 out = {kk: (dict(v) if isinstance(v, dict) else v) for kk, v in (inputs or {}).items()}
             out.setdefault(t["sheet"], {})[f"{r},{sn}"] = want if want is not None else ""
+    return inputs if out is None else out
+
+
+def fee_bill_rows(model, inputs, t):
+    """The rows of this bill's part of a fees table: from its heading ("IPA 10", "From Current Bill (IPA No 10)")
+    on - or every shown row when there is none - down to the row above the total. [(row, kind)]."""
+    rows = fee_rows(model, inputs, t)
+    last = max((i for i, (_, k) in enumerate(rows) if k == "head"), default=None)
+    return rows[last:] if last is not None else rows
+
+
+def with_fee_totals(model, inputs):
+    """The fees' "Sub-Total from Current Bill" counts every line of this bill (04/12/2026, 909 bill 10: =SUM(D28)
+    would leave a second line out): when it does not come to this bill's lines, it becomes =SUM(first:last row)
+    of this bill's part. Lines of earlier bills (hidden, above the heading) stay out. Returns a copy if changed."""
+    out = None
+    for t in (model.get("map") or {}).get("fees", []):
+        rows = fee_bill_rows(model, inputs, t)
+        if not rows:
+            continue
+        book = Book(model, inputs if out is None else out)
+        ac = t["cols"]["amount"]
+        num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+        want = round(sum(num(book.value(t["sheet"], r, ac)) for r, k in rows if k == "line"), 2)
+        have = book.value(t["sheet"], t["total_row"], ac)
+        if isinstance(have, (int, float)) and abs(have - want) < 0.005:
+            continue
+        s_ = next(x for x in model["sheets"] if x["name"] == t["sheet"])
+        f = _eff(s_, ((inputs if out is None else out) or {}).get(t["sheet"]) or {}, t["total_row"], ac)
+        m = re.fullmatch(r"\s*=\s*SUM\(\s*\$?[A-Z]{1,3}\$?(\d+)\s*(?::\s*\$?[A-Z]{1,3}\$?(\d+))?\s*\)\s*", str(f or ""), re.I)
+        if not m or int(m.group(1)) < rows[0][0]:
+            continue                                     # not a plain sum of this bill's rows: the consultant's own - left as it is
+        col = get_column_letter(ac)
+        if out is None:
+            out = {kk: (dict(v) if isinstance(v, dict) else v) for kk, v in (inputs or {}).items()}
+        out.setdefault(t["sheet"], {})[f"{t['total_row']},{ac}"] = f"=SUM({col}{rows[0][0]}:{col}{t['total_row'] - 1})"
     return inputs if out is None else out
 
 

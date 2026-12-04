@@ -1104,6 +1104,8 @@ function drawFees(m) {
   m.innerHTML = `<div class="ipa-card ipa-intro"><b>Fees paid to the authorities in this bill</b> (DM, DEWA, permits ...). Type each receipt: what it was for, the invoice reference and the amount.
       What was claimed in earlier bills is shown above it (grey, not changed here) so you can see what is claimed and what is not; the sub-total counts this bill's lines.</div>` +
     b.fees.map((t, ti) => `<div class="ipa-card"><h3>${esc(t.sheet)}${(t.earlier || []).length ? ` <span class="muted small">- claimed in earlier bills: ${money(t.earlier_total, false)}</span>` : ""}</h3>
+      ${(t.differs || []).length ? `<div class="fee-differs" role="alert"><b>Not the same figure in all three places:</b> ${t.differs.map(esc).join("; ")}.</div>` : ""}
+      ${t.cover ? `<div class="small muted" style="margin:-4px 0 8px">Goes on the cover as "${esc(t.cover.label)}"${typeof t.cover.value === "number" ? ` - ${money(t.cover.value, false)}` : ""}</div>` : ""}
       <div class="ipa-tw"><table class="ipa-pay"><thead><tr>${feeCols(t).map(c => `<th class="${c === "amount" ? "r" : ""}" style="${c === "sn" ? "width:60px" : ""}">${head[c] || c}</th>`).join("")}<th style="width:40px"></th></tr></thead><tbody>
       ${(t.earlier || []).map(e => e.head ? `<tr class="hd old"><td colspan="${t.cols.length + 1}">${esc(e.desc ?? "")} <span class="muted small">earlier bill</span></td></tr>`
           : `<tr class="old">${feeCols(t).map(c => `<td class="${c === "amount" ? "r" : ""}">${c === "amount" ? (e.amount ? money(e.amount, false) : "") : esc(e[c] ?? "")}</td>`).join("")}<td></td></tr>`).join("")}

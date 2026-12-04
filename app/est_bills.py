@@ -1103,6 +1103,28 @@ def _new_place(sh, p, png):
     return {"r": max(0, p["name"]["r"] - 3), "c": col - 1, "dx": int(cw * 9525 * 0.45), "dy": 0, "cx": cx, "cy": hh}
 
 
+def _fee_cover(model, values, t):
+    """The cover line that reads the fees' sub-total ("Add: Payment paid to Authorities in Current Bill"):
+    {"sheet", "r", "c", "label", "value"} - or None when no formula on another sheet reads it."""
+    sh, ac = t["sheet"], t["cols"]["amount"]
+    want = (sh.strip().lower(), t["total_row"], ac)
+    for s in model["sheets"]:
+        if s["name"] == sh:
+            continue
+        for k, cell in s["cells"].items():
+            f = cell.get("f")
+            if not f or "!" not in f:
+                continue
+            for m in BE.REF_RE.finditer(f):
+                if m.group(1) and (m.group(1).strip("'").replace("''", "'").strip().lower(), int(m.group(5)), BE.column_index_from_string(m.group(3))) == want:
+                    r, c = (int(x) for x in k.split(","))
+                    label = next((str((s["cells"].get(f"{r},{cc}") or {}).get("v")).strip() for cc in range(1, c)
+                                  if isinstance((s["cells"].get(f"{r},{cc}") or {}).get("v"), str) and str((s["cells"].get(f"{r},{cc}") or {}).get("v")).strip()), "")
+                    v = values.get(s["name"], {}).get(k)
+                    return {"sheet": s["name"], "r": r, "c": c, "label": label[:80], "value": v if isinstance(v, (int, float)) else None}
+    return None
+
+
 def _fees(model, values, inputs):
     """Payments to authorities this bill: the lines above the total (history rows hidden), each typed."""
     out = []
@@ -1117,9 +1139,13 @@ def _fees(model, values, inputs):
             if r in hid:
                 # an earlier bill's line: the consultant's sheet keeps it hidden (not printed again) - shown on screen, read only
                 ev = {k: vals.get(f"{r},{c}") for k, c in cols.items()}
+                d = ev.get("desc")
+                if isinstance(d, str) and re.search(r"\btotal\b", d, re.I):
+                    continue                     # "Sub-Total claimed in Previous Bills": a total, not a line
                 if any(v not in (None, "") for k, v in ev.items() if k != "sn"):
-                    d = ev.get("desc")
-                    ev["head"] = bool(isinstance(d, str) and BE.FEE_HEAD_RE.match(d)) and ev.get("amount") in (None, "", 0)
+                    # a heading: "IPA 08", "From Current Bill (IPA No 01)", "From Previous Bill" - words only, no amount
+                    ev["head"] = (bool(isinstance(d, str) and BE.FEE_HEAD_RE.match(d)) or (isinstance(d, str) and ev.get("ref") in (None, ""))) \
+                        and ev.get("amount") in (None, "", 0)
                     ev["amount"] = ev["amount"] if isinstance(ev.get("amount"), (int, float)) else None
                     earlier.append(ev)
                 continue
@@ -1148,7 +1174,17 @@ def _fees(model, values, inputs):
         # a heading of an earlier bill with no line under it ("IPA 10" when nothing was paid that month): not shown
         earlier = [e for i, e in enumerate(earlier) if not e["head"] or next((not x["head"] for x in earlier[i + 1:]), False)]
         total = vals.get(f"{t['total_row']},{cols['amount']}")
+        # the same figure in the three places (04/12/2026): step 4's lines, the sheet's sub-total, the cover's line
+        num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+        lines_sum = round(sum(num(x["amount"]["value"]) for x in rows if not x["head"]), 2)
+        cover = _fee_cover(model, values, t)
+        diffs = []
+        if isinstance(total, (int, float)) and abs(lines_sum - total) > 0.005:
+            diffs.append(f"the lines here come to {lines_sum:,.2f}, the {sh.strip()} sheet's sub-total is {total:,.2f}")
+        if cover and isinstance(total, (int, float)) and abs((cover["value"] or 0) - total) > 0.005:
+            diffs.append(f"the cover's \"{cover['label']}\" is {(cover['value'] or 0):,.2f}, the {sh.strip()} sheet's sub-total {total:,.2f}")
         out.append({"sheet": sh, "cols": list(cols.keys()), "rows": rows, "total": total if isinstance(total, (int, float)) else None,
+                    "cover": cover, "differs": diffs,
                     "total_row": t["total_row"], "hidden": len([r for r in range(t["head_row"] + 1, t["total_row"]) if r in hid]),
                     "earlier": earlier, "earlier_total": round(sum(x["amount"] or 0 for x in earlier if not x["head"]), 2)})
     return out
@@ -1556,6 +1592,7 @@ def _save_totals(b, model, values):
 def _calc(model, inputs):
     inputs = BE.with_pay_numbers(model, inputs)          # Sl No of the previous payments: always the app's (28/11/2026)
     inputs = BE.with_fee_numbers(model, inputs)          # SN of the authority fees: 1, 2, 3 under each heading (28/11/2026)
+    inputs = BE.with_fee_totals(model, inputs)           # "Sub-Total from Current Bill" takes every line in (04/12/2026)
     inputs = BE.with_words(model, inputs)
     inputs = BE.with_blanks(model, inputs)               # empty lines left out of every sheet, PDF and Excel
     return inputs, BE.calculate(model, inputs)
@@ -2653,8 +2690,24 @@ def save_bill(bid: int, payload: dict = Body(...), db: Session = Depends(get_db)
             E.M.log_action(db, user.id, "est_bill_pending", f"bill #{bid} {b.label}: {nm or 'row ' + str(r_)} "
                            + ("Received -> Pending" if r_ in pend_now.get(sh_, []) else "Pending -> Received")
                            + f" ({datetime.now().strftime('%d/%m/%Y %H:%M')})")
+    _log_fee_change(db, user, b, model, values, payload.get("set") or {})
     users = {u.id: (u.full_name or u.username) for u in db.query(models.User).all()}
     return _bill_out(b, fmt, model, values, inputs, users, _sig_store(db))
+
+
+def _log_fee_change(db, user, b, model, values, changed):
+    """An authority fee typed (on step 4 or on the sheet itself): one line in the activity log with the line and the
+    sub-total of this bill now (04/12/2026)."""
+    for t in model.get("map", {}).get("fees", []):
+        rows = {int(k.split(",")[0]) for k in (changed.get(t["sheet"]) or {}) if re.match(r"^\d+,\d+$", k)}
+        rows = {r for r in rows if t["head_row"] < r < t["total_row"]}
+        if not rows:
+            continue
+        vals, c = values.get(t["sheet"], {}), t["cols"]
+        what = "; ".join(" | ".join(BE.general(vals.get(f"{r},{c[k]}")).strip() for k in ("desc", "ref", "amount") if c.get(k)) for r in sorted(rows))
+        tot = vals.get(f"{t['total_row']},{c['amount']}")
+        E.M.log_action(db, user.id, "est_bill_fee", f"bill #{b.id} {b.label}: authority fee on {t['sheet'].strip()} - {what[:200]}; "
+                       f"sub-total this bill {tot if not isinstance(tot, (int, float)) else f'{tot:,.2f}'} ({datetime.now().strftime('%d/%m/%Y %H:%M')})")
 
 
 @router.post("/store/est/ipa/bill/{bid}/status")

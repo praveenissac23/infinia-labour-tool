@@ -1160,3 +1160,7 @@ table.vo-prev tr.hd td { background: #F6F7F9; }
   .vo-tag.omitted { background: #4A2323; color: #F2B5B5; } .vo-tag.chg { background: #1E3350; color: #A9C8F2; }
   table.vo-prev tr.hd td { background: #23262B; }
 }
+
+/* authority fees: step 4, the sheet's sub-total and the cover line not the same figure (04/12/2026) */
+.fee-differs { background: #FDE8E7; color: #B42318; border: 1px solid #F5C2BE; border-radius: 8px; padding: 8px 12px; margin: 0 0 10px; font-size: 13px; }
+@media (prefers-color-scheme: dark) { .fee-differs { background: #3A1E1C; color: #F4B4AE; border-color: #6B2A25; } }
