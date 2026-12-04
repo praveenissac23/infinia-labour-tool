@@ -66,7 +66,7 @@ def sline(r, letter, desc, tr):
 
 sline(7, "A", "FOR LIFT", 9)
 sline(9, "B", "VARIATION 02 - VARIATION FOR REWORKS & DEMOLITION WORKS", 14)
-sline(11, "C", "MISCELLANEOUS WORKS", 17)
+sline(11, "C", "MISCELLANEOUS WORKS", 16)                 # live 908: reads the block's one line (F38), not its TOTAL
 sm["B13"] = "GRAND TOTAL"
 sm["C13"], sm["G13"], sm["H13"], sm["I13"] = "=SUM(C6:C12)", "=SUM(G6:G12)", "=SUM(H6:H12)", "=SUM(I6:I12)"
 for r in range(4, 14):

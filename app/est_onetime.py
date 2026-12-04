@@ -357,6 +357,52 @@ def template_fees_strip(SessionLocal):
         db.close()
 
 
+def vo908_v03(SessionLocal):
+    """908: VO-03 (IC/908/VOR-03/26, 21 items, 97,585.65) put in full into the Amendment Log of the bill being made
+    (04/12/2026, asked for by the office with the file 908_-V03-_Additional_works_R5.xlsx) - exactly as "Import VO
+    file" does it, from the figures read out of that file (deploy/vo908_v03_r5.json). Only when the bill is still being
+    made, has no VO-03 on it yet, and the register's V03 is this project's and not rejected; otherwise nothing."""
+    key = "est_onetime_vo908_v03_20261204"
+    db = SessionLocal()
+    try:
+        if db.query(models.Setting).filter(models.Setting.key == key).first():
+            return
+        import datetime as dt
+        import estimation as E
+        import est_bills as EB
+        import est_vobill as VB
+        p = db.query(E.EstProject).filter(E.EstProject.code == "908").first()
+        if not p:
+            return                                       # not this database (a test copy)
+        v = db.query(E.EstVariation).filter(E.EstVariation.project_id == p.id, E.EstVariation.ref == "V03").first()
+        bills = db.query(EB.EstBill).filter(EB.EstBill.project_id == p.id, EB.EstBill.status.in_(EB.OPEN_STATUS)).order_by(EB.EstBill.id.desc()).all()
+        if not v or len(bills) != 1:
+            _note(db, f"908 VO-03 NOT imported (nothing changed): {'no V03 in the register' if not v else f'{len(bills)} bills being made'}")
+            return
+        b = bills[0]
+        fmt = db.get(EB.EstBillFormat, b.format_id)
+        inputs = EB._inputs(b)
+        data = json.load(open(os.path.join(DEPLOY, "vo908_v03_r5.json")))
+        parsed = data["parsed"]
+        parsed["cover"]["date"] = dt.date.fromisoformat(parsed["cover"]["date"]) if parsed["cover"].get("date") else None
+        try:
+            pv = VB.read(db, b, fmt, inputs, None, data["file"], v.id, "", parsed=parsed)
+            if pv["mode"] != "new":
+                db.add(models.Setting(key=key, value="already on the bill")); db.commit()
+                return
+            EB._why(f"VO-03 imported ({pv['count']} lines)", "work", pv["sheet"])
+            VB.apply(db, b, fmt, pv, None, "Office (from the VO-03 file)")
+        except Exception as e:
+            db.rollback()
+            _note(db, f"908 VO-03 NOT imported (nothing changed): {getattr(e, 'detail', None) or type(e).__name__}")
+            return
+        db.add(models.Setting(key=key, value="1"))
+        db.commit()
+        print(f"908 VO-03 imported into bill {b.id} ({pv['count']} lines, {pv['total']:,.2f}, {pv['state']})")
+    finally:
+        db.close()
+
+
 def run(SessionLocal):
     raida_groups(SessionLocal)
     abaad_whole(SessionLocal)
@@ -364,3 +410,4 @@ def run(SessionLocal):
     bill_signers(SessionLocal)
     template_bill1(SessionLocal)
     template_fees_strip(SessionLocal)
+    vo908_v03(SessionLocal)

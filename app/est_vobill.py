@@ -166,12 +166,14 @@ def _items(parsed, vo):
     return groups
 
 
-def read(db, b, fmt, inputs, data, filename, var_id, sheet=""):
-    """The file read and checked, nothing saved: the preview, or HTTPException(400) saying why it cannot go in."""
-    try:
-        parsed = VF.read_vo(data, filename)
-    except VF.VOError as e:
-        raise HTTPException(400, str(e))
+def read(db, b, fmt, inputs, data, filename, var_id, sheet="", parsed=None):
+    """The file read and checked, nothing saved: the preview, or HTTPException(400) saying why it cannot go in.
+    parsed: the file already read (a one-time import from the figures read out of it)."""
+    if parsed is None:
+        try:
+            parsed = VF.read_vo(data, filename)
+        except VF.VOError as e:
+            raise HTTPException(400, str(e))
     p = db.get(E.EstProject, b.project_id)
     v = db.get(E.EstVariation, int(var_id)) if var_id else None
     if not v or v.project_id != b.project_id:
@@ -363,12 +365,13 @@ def _link_summary(fmt, inputs, sh, total_r, above_total, label, vo):
             if not isinstance(f, str) or not f.startswith("="):
                 continue
             for m in pat.finditer(f):
-                if int(m.group(2)) in totals and int(m.group(2)) != total_r:
+                if t["head_row"] < int(m.group(2)) <= above_total:
                     r = int(k.split(",")[0])
                     rows.setdefault(r, set()).add(int(m.group(2)))
-        if not rows:
-            continue
-        src = max((r for r, refs in rows.items() if above_total in refs), default=None) or max(rows)
+        if not any(refs & set(totals) for refs in rows.values()):
+            continue                                      # a sheet that reads the blocks' TOTALs (the Summary) - not any cell
+        # after the last line reading the blocks above (908 live: D reads 'Amendment Log'!F38, the line of its block)
+        src = max(rows)
         if best is None or (above_total in rows.get(src, set()) and not best[2]):
             best = (s, src, above_total in rows.get(src, set()))
     if not best:
@@ -770,6 +773,17 @@ def vo_import(bid: int, payload: dict = Body(...), db: Session = Depends(get_db)
         raise HTTPException(409, "The bill was changed since the file was read - read the file again.")
     pv = hit["pv"]
     fmt = EB._get(db, EB.EstBillFormat, b.format_id)
+    out, model, values, inputs, where, old = apply(db, b, fmt, pv, user.id, user.full_name or user.username)
+    _TOKENS.pop(str(payload.get("token")), None)
+    users = {u.id: (u.full_name or u.username) for u in db.query(models.User).all()}
+    out = EB._bill_out(b, fmt, model, values, inputs, users, EB._sig_store(db))
+    out["vo_done"] = {"vo": pv["vo"], "lines": pv["count"], "total": pv["total"], "summary": bool(where) or bool(old), "mode": "revision" if old else "new"}
+    return out
+
+
+def apply(db, b, fmt, pv, user_id, by):
+    """The VO read before put on the bill as shown: one undo step, one line in the activity log, register figures."""
+    bid = b.id
     inputs = EB._inputs(b)
     sh, vo = pv["sheet"], pv["vo"]
     old = next((m for m in _metas(inputs, sh) if m["vo"] == vo), None)
@@ -777,7 +791,7 @@ def vo_import(bid: int, payload: dict = Body(...), db: Session = Depends(get_db)
     when = _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=4)))      # Dubai
     meta = {"vo": vo, "var_id": pv["var_id"], "ref": pv["cover"].get("ref") or "", "head": pv["head"], "file": pv["file"][:120],
             "state": pv["state"], "total": pv["total"], "count": pv["count"], "absorbed": pv["absorbed"],
-            "by": user.full_name or user.username, "on": when.strftime("%d/%m/%Y %H:%M"),
+            "by": by, "on": when.strftime("%d/%m/%Y %H:%M"),
             "subs": [((g["ref"] + " " + g["title"]).strip() if not (g["ref"]) else g["ref"]) for g in pv["groups"]],
             "lines": {ln["ref"]: _line_meta(ln) for g in pv["groups"] for ln in g["lines"]}}
     where = None
@@ -808,16 +822,12 @@ def vo_import(bid: int, payload: dict = Body(...), db: Session = Depends(get_db)
         reg_done.append(f"{x['label']} {_money(x['from'])} -> {_money(x['to'])}")
     model = EB._bill_model(fmt, inputs)
     inputs, values = EB._calc(model, inputs)
-    b.inputs = json.dumps(inputs); b.updated_by = user.id
+    b.inputs = json.dumps(inputs); b.updated_by = user_id or b.updated_by
     EB._save_totals(b, model, values)
     db.commit()
-    _TOKENS.pop(str(payload.get("token")), None)
     p = db.get(E.EstProject, b.project_id)
-    E.M.log_action(db, user.id, "est_bill_vo",
+    E.M.log_action(db, user_id, "est_bill_vo",
                    f"project {p.code if p else b.project_id}, bill #{bid} {b.label}: VO-{vo:02d} {'revised' if old else 'imported'} "
                    f"into {sh} from {pv['file']} - {pv['count']} lines, total {_money(pv['total'])} ({pv['state']})"
                    + (f"; register {', '.join(reg_done)}" if reg_done else "") + f" - {meta['by']} {meta['on']}")
-    users = {u.id: (u.full_name or u.username) for u in db.query(models.User).all()}
-    out = EB._bill_out(b, fmt, model, values, inputs, users, EB._sig_store(db))
-    out["vo_done"] = {"vo": vo, "lines": pv["count"], "total": pv["total"], "summary": bool(where) or bool(old), "mode": "revision" if old else "new"}
-    return out
+    return None, model, values, inputs, where, old

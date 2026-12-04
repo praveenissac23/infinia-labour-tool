@@ -1,0 +1,260 @@
+{
+ "file": "908_-V03-_Additional_works_R5.xlsx",
+ "note": "Figures and descriptions read from the VO-03 file (04/12/2026) for the one-time import into 908 Interim Bill 9 - the file itself is not kept.",
+ "parsed": {
+  "cover": {
+   "vo_no": 3,
+   "ref": "IC/908/VOR-03/26",
+   "date": "2026-10-21",
+   "subject": "VARIATION FOR ADDITIONAL WORK",
+   "total": 97585.648,
+   "eot": "90 days",
+   "project": "Proposed (G+1+R) Residential Villa on Plot No.  3471008 (VE223) at Sobha Hartland, Dubai, UAE",
+   "plot": "",
+   "eot_days": 90
+  },
+  "groups": [
+   {
+    "title": "VARIATION FOR ADDITIONAL WORK & EXTENDED PRELIMINARIES",
+    "lines": [
+     {
+      "sl": "1",
+      "desc": "Demolition of existing masonry walls, including protection of the existing structure, removal, loading, and carting away of demolished materials to an approved disposal location. (Duration 01 July and 23 Sep 2026)\nLocation : GF - Extension of W6, FF- Master Bath",
+      "qty": 1.0,
+      "unit": "Lump Sum",
+      "rate": 5092.0,
+      "amount": 5092.0,
+      "absorbed": false,
+      "sub": false,
+      "row": 7
+     },
+     {
+      "sl": "2",
+      "desc": "Demolition of existing grade slab, including cutting, breaking, removal, loading, transportation, and disposal of demolished materials and waste to an approved disposal location. (Date: 13 Jul 2026).\nLocation : GF - Kitchen, Powder Bathroom, Maid's Bath",
+      "qty": 1.0,
+      "unit": "Lump Sum",
+      "rate": 3386.75,
+      "amount": 3386.75,
+      "absorbed": false,
+      "sub": false,
+      "row": 8
+     },
+     {
+      "sl": "3",
+      "desc": "Removal of demolished material from site including multiple trips, loading & dumping charges. (Date: June -Sep)",
+      "qty": 1.0,
+      "unit": "Lump Sum",
+      "rate": 1338.75,
+      "amount": 1338.75,
+      "absorbed": false,
+      "sub": false,
+      "row": 9
+     },
+     {
+      "sl": "4",
+      "desc": "Additional blockwork, including all necessary materials, tools, equipment, scaffolding, labour, and workmanship, complete in accordance with the approved drawings and specifications. \n(Duration30 Jun to 06 Jul 2026).\nLocation: GF - Guest Bath Closure – V1, FF - Master Bath",
+      "qty": 26.782999999999998,
+      "unit": "m²",
+      "rate": 156.0,
+      "amount": 4178.147999999999,
+      "absorbed": false,
+      "sub": false,
+      "row": 10
+     },
+     {
+      "sl": "5",
+      "desc": "Construction of new grade slab using site-mixed concrete, including reinforcement mesh, all necessary materials, labour, tools, equipment, and workmanship, complete in accordance with the approved drawings and specifications.\nLocation : GF - Kitchen, Powder Bathroom, Maid's Bath",
+      "qty": 1.0,
+      "unit": "Lump Sum",
+      "rate": 4425.0,
+      "amount": 4425.0,
+      "absorbed": false,
+      "sub": false,
+      "row": 11
+     },
+     {
+      "sl": "6",
+      "desc": "Making good and securing new blockwork to the existing structure, including formation of toothed joints, provision and installation of dowels, bonding, and all associated materials, labour, and workmanship, complete in accordance with the approved drawings and specifications.\nLocation : GF - Extension of W6, FF- Master Bath",
+      "qty": 1.0,
+      "unit": "Lump Sum",
+      "rate": 2700.0,
+      "amount": 2700.0,
+      "absorbed": false,
+      "sub": false,
+      "row": 12
+     },
+     {
+      "sl": "7",
+      "desc": "Core cutting to RCC tie beams for Heat/cool pipe provision. \n (Date: 03 Jul 2026).",
+      "qty": 1.0,
+      "unit": "Lump Sum",
+      "rate": 3250.0,
+      "amount": 3250.0,
+      "absorbed": false,
+      "sub": false,
+      "row": 13
+     },
+     {
+      "sl": "8",
+      "desc": "Floor Screed to receive the tiles (Internal & External).",
+      "qty": 515.0,
+      "unit": "m²",
+      "rate": 75.0,
+      "amount": 38625.0,
+      "absorbed": false,
+      "sub": false,
+      "row": 14
+     },
+     {
+      "sl": "9",
+      "desc": "Bituminous waterproofing behind external wall cladding.",
+      "qty": 1.0,
+      "unit": "Lump Sum",
+      "rate": 7500.0,
+      "amount": 0.0,
+      "absorbed": true,
+      "sub": false,
+      "row": 15
+     },
+     {
+      "sl": "10",
+      "desc": "PT scanning and Core cutting the suspended slab. \n(Duration: 23 Jul and 06 Sep 2026).",
+      "qty": 1.0,
+      "unit": "Lump Sum",
+      "rate": 1350.0,
+      "amount": 1350.0,
+      "absorbed": false,
+      "sub": false,
+      "row": 16
+     },
+     {
+      "sl": "11",
+      "desc": "Wire pulling for 18 ON/OFF circuits, 3 DALI loops, KNX switches and 6 curtains at first floor level.",
+      "qty": 1.0,
+      "unit": "Lump Sum",
+      "rate": 5400.0,
+      "amount": 5400.0,
+      "absorbed": false,
+      "sub": false,
+      "row": 17
+     },
+     {
+      "sl": "12",
+      "desc": "Conduiting for 7 speakers and Wi-Fi.",
+      "qty": 1.0,
+      "unit": "Lump Sum",
+      "rate": 2880.0,
+      "amount": 2880.0,
+      "absorbed": false,
+      "sub": false,
+      "row": 18
+     },
+     {
+      "sl": "13",
+      "desc": "Wire pulling for 18 ON/OFF circuits, 2 DALI loops, KNX switches and 4 curtains at ground floor level.",
+      "qty": 1.0,
+      "unit": "Lump Sum",
+      "rate": 5400.0,
+      "amount": 5400.0,
+      "absorbed": false,
+      "sub": false,
+      "row": 19
+     },
+     {
+      "sl": "14",
+      "desc": "Wire pulling for 6 ON/OFF landscaping circuits.",
+      "qty": 1.0,
+      "unit": "Lump Sum",
+      "rate": 1440.0,
+      "amount": 1440.0,
+      "absorbed": false,
+      "sub": false,
+      "row": 20
+     },
+     {
+      "sl": "15",
+      "desc": "Wire pulling for 5 ON/OFF roof circuits.",
+      "qty": 1.0,
+      "unit": "Lump Sum",
+      "rate": 1200.0,
+      "amount": 1200.0,
+      "absorbed": false,
+      "sub": false,
+      "row": 21
+     },
+     {
+      "sl": "16",
+      "desc": "Modification of drainage at grade slab level for the ground floor bathroom and kitchen.",
+      "qty": 1.0,
+      "unit": "Lump Sum",
+      "rate": 4200.0,
+      "amount": 4200.0,
+      "absorbed": false,
+      "sub": false,
+      "row": 22
+     },
+     {
+      "sl": "17",
+      "desc": "Modification of drainage works for the master bathroom.",
+      "qty": 1.0,
+      "unit": "Lump Sum",
+      "rate": 1200.0,
+      "amount": 1200.0,
+      "absorbed": false,
+      "sub": false,
+      "row": 23
+     },
+     {
+      "sl": "18",
+      "desc": "Additional sockets as per the interior design and kitchen requirements.",
+      "qty": 1.0,
+      "unit": "Lump Sum",
+      "rate": 4200.0,
+      "amount": 4200.0,
+      "absorbed": false,
+      "sub": false,
+      "row": 24
+     },
+     {
+      "sl": "19",
+      "desc": "2-inch high-pressure chiller pipe from the ground floor to the roof for the heat/cool provision.",
+      "qty": 1.0,
+      "unit": "Lump Sum",
+      "rate": 3000.0,
+      "amount": 3000.0,
+      "absorbed": false,
+      "sub": false,
+      "row": 25
+     },
+     {
+      "sl": "20",
+      "desc": "Change to kitchen drainage at grade slab level due to revised washbasin and dishwasher arrangements.",
+      "qty": 1.0,
+      "unit": "Lump Sum",
+      "rate": 1680.0,
+      "amount": 1680.0,
+      "absorbed": false,
+      "sub": false,
+      "row": 26
+     },
+     {
+      "sl": "21",
+      "desc": "Change of AC machine in Bedroom 1 as per the interior design.",
+      "qty": 1.0,
+      "unit": "Lump Sum",
+      "rate": 2640.0,
+      "amount": 2640.0,
+      "absorbed": false,
+      "sub": false,
+      "row": 27
+     }
+    ],
+    "sheet": "VO-03"
+   }
+  ],
+  "grand": 97585.648,
+  "count": 21,
+  "sum": 97585.648,
+  "absorbed": 7500.0
+ }
+}
