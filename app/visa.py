@@ -287,14 +287,15 @@ def _out(db, v):
 @router.put("/store/visa/files/{vid}")
 def edit(vid: int, payload: dict = Body(...), db: Session = Depends(get_db), user: models.User = EDIT):
     v = _get(db, vid)
-    if "person" in payload:
-        new = clean_name(payload.get("person"))[:80]
+    raw = " ".join(str(payload.get("person") or "").split())
+    if "person" in payload and raw.lower() != (v.person or "").strip().lower():   # the same name sent with a note: no rename
+        new = clean_name(raw)[:80]
         if not new:
             raise HTTPException(status_code=400, detail="Type whose visa it is.")
         if new != v.person:
             # Renamed to someone who already has a visa in progress: the two become one.
             other = next((o for o in db.query(models.VisaFile).filter(models.VisaFile.status == "ongoing", models.VisaFile.id != v.id).all()
-                          if o.person.strip().lower() == new.lower()), None) if v.status == "ongoing" else None
+                          if clean_name(o.person).lower() == new.lower()), None) if v.status == "ongoing" else None
             if other:
                 merge_into(db, v, other, user.id)
                 db.commit()
@@ -478,18 +479,15 @@ def suppliers(db):
     """Suppliers / contacts used before on visa payments and in the PRO petty cash - offered as a pick list (owner,
     08/12/2026); the most used first, a new one can still be typed."""
     from collections import Counter
-    n = Counter()
-    for (x,) in db.query(models.VisaPayment.supplier).all():
-        if (x or "").strip():
-            n[" ".join(x.split())] += 1
-    for (x,) in db.query(models.PettyCash.supplier).filter(models.PettyCash.book == "pro").all():
-        if (x or "").strip():
-            n[" ".join(x.split())] += 1
-    seen, out = set(), []
-    for name, _ in sorted(n.items(), key=lambda kv: (-kv[1], kv[0].lower())):
-        if name.lower() not in seen:
-            seen.add(name.lower()); out.append(name)
-    return out[:200]
+    n, spelt = Counter(), {}
+    rows = [x for (x,) in db.query(models.VisaPayment.supplier).all()] + \
+        [x for (x,) in db.query(models.PettyCash.supplier).filter(models.PettyCash.book == "pro").all()]
+    for x in rows:
+        x = " ".join(str(x or "").split())
+        if x:
+            n[x.lower()] += 1                             # "MOHRE" and "Mohre" counted as one
+            spelt.setdefault(x.lower(), x)
+    return [spelt[k] for k, _ in sorted(n.items(), key=lambda kv: (-kv[1], kv[0]))][:200]
 
 
 @router.get("/store/visa/held")
@@ -626,11 +624,11 @@ def file_for(db, who, user_id, on_date=None, keep_id=None):
     who = clean_name(who)
     key = who.strip().lower()
     for v in db.query(models.VisaFile).filter(models.VisaFile.status == "ongoing").all():
-        if v.person.strip().lower() == key or (v.emp_no and v.emp_no.lower() == key):
+        if clean_name(v.person).strip().lower() == key or (v.emp_no and v.emp_no.lower() == key):
             return v
     if keep_id:
         v = db.get(models.VisaFile, keep_id)
-        if v and v.person.strip().lower() == key:
+        if v and clean_name(v.person).strip().lower() == key:
             return v
     e = next((e for e in db.query(models.Employee).all()
               if (e.name or "").strip().lower() == key or (e.emp_no or "").lower() == key), None)
@@ -960,7 +958,7 @@ def export_sheet(vid: int, token: str, format: str = "view", dl: int = 0, db: Se
         raise HTTPException(status_code=404, detail="That visa is no longer there.")
     pays = (db.query(models.VisaPayment).filter(models.VisaPayment.visa_file_id == vid)
             .order_by(models.VisaPayment.on_date, models.VisaPayment.id).all())
-    name = "".join(ch for ch in v.person if ch.isalnum() or ch in " -").strip().replace(" ", "_") + "_Visa_Expenses"
+    name = "".join(ch for ch in title_of(v.person) if ch.isalnum() or ch in " -").strip().replace(" ", "_")
     if format == "view":
         vt = quote(auth.create_view_token(u.username), safe="")
         pdf, xl = f"/export/visa/file/{vid}?format=pdf&token={vt}", f"/export/visa/file/{vid}?format=excel&token={vt}"
@@ -1011,6 +1009,7 @@ def tidy_names(SessionLocal):
             if new != v.person and new.lower() not in names:    # never two visas in progress with one name
                 done.append(f"{v.person} -> {new}")
                 v.person = new
+                names.add(new.lower())
         db.add(models.Setting(key=key, value=str(len(done))))
         db.commit()
         if done:

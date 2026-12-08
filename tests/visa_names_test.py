@@ -50,4 +50,21 @@ old = models.VisaFile(person="Older One", kind="other", stages="[]", done="[]", 
 s.add(old); s.commit()
 on = V.held_listing(s)["ongoing"]
 ok([d["started"] for d in on] == sorted([d["started"] for d in on], reverse=True) and on[-1]["person"] == "Older One", "ongoing visas: latest first", [(d["person"], d["started"]) for d in on])
+# review: a reopened old "X Visa Expenses" file takes a payment typed that way; a note save is not a rename;
+# two spellings tidy to one name only once; "Mohre" and "MOHRE" counted together
+r = models.VisaFile(person="Ceaser Visa Expenses", emp_no="F-9", kind="other", stages="[]", done="[]", started_on=M._dubai_today(), status="ongoing")
+s.add(r); s.commit()
+ok(V.file_for(s, "Ceaser Visa Expenses", admin.id).id == r.id, "reopened 'Ceaser Visa Expenses': the payment goes to it, not a new visa")
+V.edit(r.id, {"person": "Ceaser Visa Expenses", "note": "waiting for medical"}, s, admin); s.expire_all()
+rr = s.get(models.VisaFile, r.id)
+ok(rr.person == "Ceaser Visa Expenses" and rr.emp_no == "F-9" and rr.status == "ongoing" and rr.note == "waiting for medical", "a note saved: name, code and the visa kept", (rr.person, rr.emp_no, rr.status))
+m1 = models.VisaFile(person="Moses Visa Expenses", kind="other", stages="[]", done="[]", started_on=M._dubai_today(), status="ongoing")
+m2 = models.VisaFile(person="moses visa expense", kind="other", stages="[]", done="[]", started_on=M._dubai_today(), status="ongoing")
+s.add_all([m1, m2]); s.commit()
+s.query(models.Setting).filter(models.Setting.key == "visa_tidy_names_20261208").delete(); s.commit()
+V.tidy_names(SessionLocal); s.expire_all()
+ok(sorted([s.get(models.VisaFile, m1.id).person.lower(), s.get(models.VisaFile, m2.id).person.lower()]).count("moses") == 1, "two spellings: only one becomes 'Moses'")
+s.add_all([models.PettyCash(book="pro", on_date=M._dubai_today(), description="q", supplier="Gdrfa", paid=1),
+           models.PettyCash(book="pro", on_date=M._dubai_today(), description="q", supplier="gdrfa", paid=1)]); s.commit()
+ok(V.suppliers(s)[0].lower() == "gdrfa", "spellings counted together (GDRFA 3, MOHRE 2)", V.suppliers(s))
 print("\nALL PASS" if not fails else f"\n{fails} FAILED"); sys.exit(1 if fails else 0)
