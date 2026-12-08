@@ -370,7 +370,8 @@ for e in q("select * from employees where staff=1 and active=1 order by emp_no")
             unpaid += por if kind == 'vacation' else por - paid
     years = max(service - unpaid, 0) / 365.0
     basic = e['basic_salary'] or 0
-    daily = basic * 12 / 365.0
+    _dn, _dd = (lambda _d: (12, 365) if _d < date(2026, 12, 8) else (1, 30))(end)   # a day's basic: basic / 30 from 08/12/2026
+    daily = basic * _dn / _dd
     if years < 1:
         amount = 0.0
     else:
@@ -378,7 +379,7 @@ for e in q("select * from employees where staff=1 and active=1 order by emp_no")
         # exact, then down to the fils (owner's rule, 31/10/2026) - worked with Decimal here
         from decimal import Decimal as _D, ROUND_FLOOR as _F
         y = _D(str(max(service - unpaid, 0))) / 365
-        amount = float(min((min(y, _D(5)) * 21 + max(y - 5, _D(0)) * 30) * _D(str(basic)) * 12 / 365,
+        amount = float(min((min(y, _D(5)) * 21 + max(y - 5, _D(0)) * 30) * _D(str(basic)) * _dn / _dd,
                            _D(str(basic)) * 24).quantize(_D('0.01'), rounding=_F))
     ck(f"gratuity {e['emp_no']} {e['name']}: {amount:,.2f}", same(g['amount'], amount),
        (g['amount'], amount, years, unpaid))

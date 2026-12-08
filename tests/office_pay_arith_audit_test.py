@@ -395,11 +395,12 @@ def audit_gratuity(today):
         ns = unpaid + vac + float(e['past_not_service'] or 0)
         years = max(service - ns, 0) / 365.0
         basic = e['basic_salary'] or 0
+        _dn, _dd = (lambda _d: (12, 365) if _d < date(2026, 12, 8) else (1, 30))(end)   # a day's basic: basic / 30 from 08/12/2026
         if years < 1:
             amount = 0.0
         else:
             y = Dm(str(max(service - ns, 0))) / 365
-            amount = down2(min((min(y, Dm(5)) * 21 + max(y - 5, Dm(0)) * 30) * Dm(str(basic)) * 12 / 365, Dm(str(basic)) * 24))
+            amount = down2(min((min(y, Dm(5)) * 21 + max(y - 5, Dm(0)) * 30) * Dm(str(basic)) * _dn / _dd, Dm(str(basic)) * 24))
         ck(f"gratuity {e['emp_no']} {e['name']}: {amount:,.2f} ({years:.3f} yrs, {ns:g} days not service)",
            same(g['amount'], amount), (g['amount'], g.get('why')))
         # The final settlement drawn on the same day must carry the same gratuity and add up.
@@ -416,9 +417,9 @@ def audit_gratuity(today):
         ck(f"settlement {e['emp_no']}: deductions add up", same(s['total_ded'], sum(x['amount'] for x in s['deductions'])))
         ck(f"settlement {e['emp_no']}: net = payable - deductions, exact to the fils",
            same(s['net'], round(s['total_pay'] - s['total_ded'], 2)), s['net'])
-        ck(f"settlement {e['emp_no']}: leave pay = days x basic x 12 / 365, exact, down to the fils",
+        ck(f"settlement {e['emp_no']}: leave pay = days x a day's basic (basic / 30; x 12 / 365 before 08/12/2026), exact, down to the fils",
            same(next(x['amount'] for x in s['payables'] if x['label'] == 'Leave encashment'),
-                down2(Dm(str(s['input']['leave_days'])) * Dm(str(basic)) * 12 / 365)))
+                down2(Dm(str(s['input']['leave_days'])) * Dm(str(basic)) * _dn / _dd)))
         ck(f"settlement {e['emp_no']}: every amount is to the fils (2 decimals)",
            all(abs(x['amount'] * 100 - round(x['amount'] * 100)) < 1e-6 for x in s['payables'] + s['deductions'])
            and abs(s['net'] * 100 - round(s['net'] * 100)) < 1e-6, s['net'])

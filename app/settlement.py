@@ -232,7 +232,7 @@ def settlement(db, emp_no, q):
     # A labourer's monthly figure is his total salary (basic + fixed
     # allowance on the labour master), not basic + an office allowance.
     gross = round(e.total_salary or 0, 2) if not e.staff else M._gross(e)
-    dn, dd, dhow = M.day_basic_rule(e)             # basic / 30 (basic x 12 / 365 for those who left before 08/12/2026)
+    dn, dd, dhow = M.day_basic_rule(e, last)       # basic / 30 (basic x 12 / 365 when the last day is before 08/12/2026)
     day_basic = round(basic * dn / dd, 2)          # gratuity and leave
     day_gross = round(gross / 30.0, 2)             # notice: a month's wage for 30 days
 

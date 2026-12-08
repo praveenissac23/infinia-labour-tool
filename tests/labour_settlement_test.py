@@ -45,14 +45,16 @@ ck("air ticket paid to a labourer", pay2.get("Air ticket") == 1200, pay2)
 ck("net is a whole dirham and the paper adds up (round off as its own line)", d2["net"] == int(d2["net"])
    and abs(d2["net"] - (d2["total_pay"] - d2["total_ded"])) < 0.005, d2)
 from fractions import Fraction as Fr
+DN, DD, HOW = main.day_basic_rule(None, last)    # basic / 30; x 12 / 365 when his last day is before 08/12/2026
 r = c.get("/employees/labour/F-950/settlement?leave_days=30&salary_amount=0&loan=0", headers=A); d3 = r.json()
 pay3 = {p["label"]: p["amount"] for p in d3["payables"]}
-ck("leave encashment exact: 30 days x 1,000 x 12 / 365 = 986.30 (the day's basic is not rounded to 32.88 first: 986.40)",
-   pay3.get("Leave encashment") == 986.30, pay3)
+want_leave = float((Fr(30) * Fr(1000) * DN / DD * 100).__floor__()) / 100     # 1,000.00 (basic / 30) or 986.30 (x 12 / 365, not 986.40)
+ck(f"leave encashment exact: 30 days x 1,000 ({HOW}) = {want_leave:,.2f} - the day's basic not rounded first",
+   pay3.get("Leave encashment") == want_leave, pay3)
 want = Fr(str(d3["gratuity"]["amount"]))  # gratuity line as shown
-exact_g = (min(Fr(str(d3["service"]["counted"])) / 365, 5) * 21 + max(Fr(str(d3["service"]["counted"])) / 365 - 5, 0) * 30) * Fr(1000) * 12 / 365
+exact_g = (min(Fr(str(d3["service"]["counted"])) / 365, 5) * 21 + max(Fr(str(d3["service"]["counted"])) / 365 - 5, 0) * 30) * Fr(1000) * DN / DD
 ck("gratuity exact, cut down to the fils", d3["gratuity"]["amount"] == float((exact_g * 100).__floor__()) / 100, (d3["gratuity"]["amount"], float(exact_g)))
-ex_net = exact_g + Fr(30) * Fr(1000) * 12 / 365 + Fr(str(pay3.get("Air ticket", 0) or 0))
+ex_net = exact_g + Fr(30) * Fr(1000) * DN / DD + Fr(str(pay3.get("Air ticket", 0) or 0))
 half = lambda x: float((abs(x) + Fr(1, 2)).__floor__() * (1 if x >= 0 else -1))
 ck("net = the exact sum to the nearest dirham", d3["net"] == half(ex_net), (d3["net"], float(ex_net), d3["deductions"]))
 ck("...with a Round off line, so the lines still add up to it", abs(d3["net"] - (d3["total_pay"] - d3["total_ded"])) < 0.005
@@ -78,4 +80,7 @@ to = dt(O)
 ck("office login cannot print a labour settlement", c.get(f"/export/payroll/settlement/view?emp_no=F-950&token={to}").status_code == 403)
 r = c.get("/employees/staff/IC950/settlement", headers=A); so = r.json()
 ck("office settlement unchanged (salary for days of the month)", r.status_code == 200 and any(p["label"].startswith("Salary for") for p in so["payables"]) and so["input"]["ticket"] == 0, so.get("payables"))
+# the old rule for a last day before 08/12/2026, the new one from then - the same in the preview and when paid
+ck("last day 05/12/2026: x 12 / 365; 08/12/2026 or later: basic / 30", main.day_basic_rule(None, date(2026, 12, 5))[:2] == (12, 365)
+   and main.day_basic_rule(None, date(2026, 12, 8))[:2] == (1, 30) and main.day_basic_rule(models.Employee(terminated_on=date(2026, 12, 5)), date(2027, 1, 1))[:2] == (1, 30))
 print("\nALL PASS" if not FAIL else f"\n{len(FAIL)} FAILED: {FAIL}")

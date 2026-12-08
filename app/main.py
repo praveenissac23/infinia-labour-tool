@@ -12109,11 +12109,12 @@ def _labour_not_service(db, e, upto):
 DAY_BASIC_PER_30_FROM = date(2026, 12, 8)   # owner, 08/12/2026: a day's basic = basic / 30 (was basic x 12 / 365)
 
 
-def day_basic_rule(e):
+def day_basic_rule(e, end=None):
     """(numerator, denominator, words) of a day's basic for gratuity and unused leave: basic / 30 for everyone
-    working on or after 08/12/2026 and everyone after them; a settlement of someone who left before then keeps
-    basic x 12 / 365, as it was paid."""
-    left = getattr(e, "terminated_on", None)
+    working on or after 08/12/2026 and everyone after them; someone whose service ended before then (his last
+    working day, `end`, or his leaving date) keeps basic x 12 / 365, as he was paid - the same in the preview, the
+    payment and any reprint."""
+    left = end or getattr(e, "terminated_on", None)
     if left and left < DAY_BASIC_PER_30_FROM:
         return 12, 365, "basic x 12 / 365"
     return 1, 30, "basic / 30"
@@ -12160,7 +12161,7 @@ def gratuity_detail(e, db=None, upto=None):
     out["past_note"] = getattr(e, "past_not_service_note", "") or ""
     years = max(service - unpaid, 0) / 365.0
     basic = e.basic_salary or 0
-    dn, dd, dhow = day_basic_rule(e)
+    dn, dd, dhow = day_basic_rule(e, end)
     daily = basic * dn / dd
     out.update(service_days=service, unpaid_days=unpaid, years=round(years, 3),
                daily=round(daily, 2), daily_how=dhow)
@@ -15486,7 +15487,9 @@ def _gratuity_parts(db, emp_no=""):
                 {"Item": "Working", "Detail": s.get("gratuity_why") or "-"}]
         return rows, f"End of Service Gratuity - {s['name']}", f"As at {_dubai_today():%d/%m/%Y}   |   UAE labour law, article 51"
     sub = (f"{len(rows)} staff   |   Liability {sum(r['Gratuity To Date'] for r in rows):,.2f}"
-           f"   |   21 / 30 days' basic a year, basic / 30 a day   |   As at {_dubai_today():%d/%m/%Y}")
+           f"   |   21 / 30 days' basic a year, basic / 30 a day"
+           + (" (x 12 / 365 for those who left before 08/12/2026)" if any((s.get("gratuity_daily_how") or "basic / 30") != "basic / 30" for s in d["rows"]) else "")
+           + f"   |   As at {_dubai_today():%d/%m/%Y}")
     return rows, "End of Service Gratuity", sub
 
 
