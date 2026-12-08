@@ -4278,7 +4278,7 @@ try { if (!sessionStorage.getItem("infinia_token") && localStorage.getItem("infi
               <label class="pc-f vh-who"><span>Whose visa? <span class="sub" style="display:inline;font-weight:400;text-transform:none;">(pick, or type a new name)</span></span><input type="text" id="vh-person" list="vh-person-list" placeholder="e.g. Eric Mambo" autocomplete="off" data-spell="off" oninput="vhWhoNote()"><datalist id="vh-person-list"></datalist><span class="sub" id="vh-new" style="display:none;"></span></label>
               <label class="pc-f"><span>Step <span class="sub" style="display:inline;font-weight:400;text-transform:none;">(pick, or type a new one)</span></span><input type="text" id="vh-step" list="vh-step-list" placeholder="e.g. Medical and EID" autocomplete="off" data-spell="off"><datalist id="vh-step-list"></datalist></label>
               <label class="pc-f"><span>Paid (AED)</span><input type="text" inputmode="decimal" id="vh-amt" placeholder="0.00"></label>
-              <label class="pc-f"><span>Supplier / contact</span><input type="text" id="vh-sup" placeholder="Optional" maxlength="120" data-spell="off"></label>
+              <label class="pc-f"><span>Supplier / contact <span class="sub" style="display:inline;font-weight:400;text-transform:none;">(pick, or type a new one)</span></span><input type="text" id="vh-sup" list="vh-sup-list" placeholder="e.g. MOHRE" maxlength="120" autocomplete="off" data-spell="off"><datalist id="vh-sup-list"></datalist></label>
               <label class="pc-f vh-desc"><span>Description</span><input type="text" id="vh-desc" placeholder="Optional" maxlength="300"></label>
               <label class="pc-f"><span>Receipt no.</span><input type="text" id="vh-rcpt" placeholder="Optional" maxlength="40" data-spell="off"></label>
               <div class="pc-f pc-go"><button class="btn btn-gray" id="vh-cancel" onclick="vhReset()" style="display:none;">Cancel</button><button class="btn btn-primary" id="vh-save" onclick="vhSave()">Add</button></div>
@@ -22725,6 +22725,7 @@ function vhWhoNote() {
 function vhDraw() {
   vhSetList("vh-person-list", VH.ongoing.map(v => v.person));
   vhSetList("vh-step-list", VH.steps || []);
+  vhSetList("vh-sup-list", VH.suppliers || []);          // suppliers used before - pick, or type a new one (08/12/2026)
   document.getElementById("vh-stats").innerHTML =
     `<div class="pc-stat"><span>Ongoing visas</span><b>${VH.ongoing.length}</b></div>
      <div class="pc-stat hand${VH.held > 0 ? " neg" : ""}" title="Already paid out of the PRO box for visas still in progress"><span>Held - not in petty cash yet</span><b>AED ${pcMoney(VH.held)}</b></div>`;

@@ -434,3 +434,5 @@ def run(SessionLocal):
     template_bill1(SessionLocal)
     template_fees_strip(SessionLocal)
     vo908_v03(SessionLocal)
+    import visa
+    visa.tidy_names(SessionLocal)

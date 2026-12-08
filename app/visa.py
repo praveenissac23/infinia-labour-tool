@@ -223,10 +223,29 @@ def people(db: Session = Depends(get_db), user: models.User = EDIT):
     return {"people": [{"id": e.id, "no": e.emp_no, "name": e.name, "staff": bool(e.staff), "left": not e.active} for e in es]}
 
 
+_TAIL = re.compile(r"\s+visa\s+expenses?\s*$", re.I)
+
+
+def clean_name(s):
+    """The person's name without a "Visa Expenses" typed after it (owner, 08/12/2026): "Amaresh Ram Visa Expenses"
+    -> "Amaresh Ram" - the papers already say Visa Expenses. Kept when it says what kind ("Arun New Visa expense")."""
+    s = " ".join(str(s or "").split())
+    rest = _TAIL.sub("", s)
+    if rest and rest != s and rest.split()[-1].lower() not in ("new", "renewal", "cancellation", "change", "visa"):
+        return rest
+    return s
+
+
+def title_of(person):
+    """The papers' title: "Amaresh Ram Visa Expenses" - once, not "... Visa Expenses Visa Expenses"."""
+    p = " ".join(str(person or "").split())
+    return p if re.search(r"\bexpenses?\b", p, re.I) else f"{p} Visa Expenses"
+
+
 def _person(db, payload):
     eid = payload.get("employee_id")
     e = db.get(models.Employee, int(eid)) if str(eid or "").isdigit() else None
-    name = " ".join(str(payload.get("person") or "").split())[:80]
+    name = clean_name(payload.get("person"))[:80]
     if e:
         return e.id, e.emp_no or "", " ".join((e.name or "").split()).title() if (e.name or "").isupper() else e.name
     if not name:
@@ -269,7 +288,7 @@ def _out(db, v):
 def edit(vid: int, payload: dict = Body(...), db: Session = Depends(get_db), user: models.User = EDIT):
     v = _get(db, vid)
     if "person" in payload:
-        new = " ".join(str(payload.get("person") or "").split())[:80]
+        new = clean_name(payload.get("person"))[:80]
         if not new:
             raise HTTPException(status_code=400, detail="Type whose visa it is.")
         if new != v.person:
@@ -449,8 +468,28 @@ def held_listing(db):
         elif ps and v.completed_on and v.completed_on >= since:
             out_done.append(d)
     out_done.sort(key=lambda d: d["completed"], reverse=True)
+    # newest first by the date it started (owner, 08/12/2026); the same day: the one added last on top
+    out_on.sort(key=lambda d: (d["started"], d["id"]), reverse=True)
     return {"ongoing": out_on, "completed": out_done, "held": round(sum(d["total"] for d in out_on), 2),
-            "steps": steps_master(db), "today": M._dubai_today().isoformat()}
+            "steps": steps_master(db), "suppliers": suppliers(db), "today": M._dubai_today().isoformat()}
+
+
+def suppliers(db):
+    """Suppliers / contacts used before on visa payments and in the PRO petty cash - offered as a pick list (owner,
+    08/12/2026); the most used first, a new one can still be typed."""
+    from collections import Counter
+    n = Counter()
+    for (x,) in db.query(models.VisaPayment.supplier).all():
+        if (x or "").strip():
+            n[" ".join(x.split())] += 1
+    for (x,) in db.query(models.PettyCash.supplier).filter(models.PettyCash.book == "pro").all():
+        if (x or "").strip():
+            n[" ".join(x.split())] += 1
+    seen, out = set(), []
+    for name, _ in sorted(n.items(), key=lambda kv: (-kv[1], kv[0].lower())):
+        if name.lower() not in seen:
+            seen.add(name.lower()); out.append(name)
+    return out[:200]
 
 
 @router.get("/store/visa/held")
@@ -584,6 +623,7 @@ def file_for(db, who, user_id, on_date=None, keep_id=None):
     """The ongoing visa of this person - or a new one opened for him (the
     PRO typed a name not on the list). The line's own file, if completed
     since, is kept when it is edited."""
+    who = clean_name(who)
     key = who.strip().lower()
     for v in db.query(models.VisaFile).filter(models.VisaFile.status == "ongoing").all():
         if v.person.strip().lower() == key or (v.emp_no and v.emp_no.lower() == key):
@@ -870,7 +910,7 @@ def sheet_pdf(v, pays):
     buf = io.BytesIO()
     W = A4[0] - 32 * mm
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=16 * mm, rightMargin=16 * mm, topMargin=14 * mm, bottomMargin=14 * mm,
-                            title=f"{v.person} Visa Expenses")
+                            title=title_of(v.person))
     logo = export_web._logo_image(46)
     top = Table([[logo or P("INFINIA", bold), Paragraph("VISA EXPENSES", ParagraphStyle("t", parent=bold, fontSize=16, leading=20, textColor=R, alignment=TA_RIGHT))]],
                 colWidths=[W / 2, W / 2])
@@ -878,7 +918,7 @@ def sheet_pdf(v, pays):
                              ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
     dmy = lambda d: d.strftime("%d/%m/%Y") if d else ""
     span = f"{dmy(min(p.on_date for p in pays))} to {dmy(max(p.on_date for p in pays))}" if pays else dmy(v.started_on)
-    title = Paragraph(f"<b>{escape(v.person)} Visa Expenses</b>" + (f" &nbsp;<font color='#777777'>{escape(v.emp_no)}</font>" if v.emp_no else "")
+    title = Paragraph(f"<b>{escape(title_of(v.person))}</b>" + (f" &nbsp;<font color='#777777'>{escape(v.emp_no)}</font>" if v.emp_no else "")
                       + f" &nbsp;<font color='#777777'>( {span} )</font>", ParagraphStyle("tt", parent=base, fontSize=12, leading=16))
     st_txt = f"Completed {dmy(v.completed_on)}" if v.status == "completed" else "In progress"
     data = [[P("NO", hd), P("ITEM", hd), P("DATE", ParagraphStyle("hc", parent=hd, alignment=TA_CENTER)), P("AMOUNT (AED)", ParagraphStyle("hr", parent=hd, alignment=TA_RIGHT))]]
@@ -924,7 +964,7 @@ def export_sheet(vid: int, token: str, format: str = "view", dl: int = 0, db: Se
     if format == "view":
         vt = quote(auth.create_view_token(u.username), safe="")
         pdf, xl = f"/export/visa/file/{vid}?format=pdf&token={vt}", f"/export/visa/file/{vid}?format=excel&token={vt}"
-        title = f"{v.person} Visa Expenses"
+        title = title_of(v.person)
         return HTMLResponse(f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{escape(title)}</title><style>{export_web.PREVIEW_BAR_CSS}
 body{{margin:0;background:#E9E6E2;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif}} .pg{{max-width:900px;margin:18px auto 30px;padding:0 12px}}
@@ -938,7 +978,7 @@ body{{margin:0;background:#E9E6E2;font-family:-apple-system,BlinkMacSystemFont,'
         rows = [{"No": i, "Item": p.step or p.description or "Payment", "Details": " · ".join(x for x in ((p.description if p.step else ""), p.supplier or "", f"Rcpt {p.receipt_no}" if p.receipt_no else "") if x),
                  "Date": p.on_date.strftime("%d/%m/%Y"), "Amount (AED)": round(p.amount or 0, 2)} for i, p in enumerate(pays, 1)]
         sub = f"{v.person}{' ' + v.emp_no if v.emp_no else ''} | {'Completed ' + v.completed_on.strftime('%d/%m/%Y') if v.completed_on else 'In progress'}" + (f" | Note: {v.note}" if v.note else "")
-        return StreamingResponse(export_web.build_store_report_excel(f"{v.person} Visa Expenses", rows, sub, money_cols=["Amount (AED)"]),
+        return StreamingResponse(export_web.build_store_report_excel(title_of(v.person), rows, sub, money_cols=["Amount (AED)"]),
                                  media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                                  headers={"Content-Disposition": f"attachment; filename={name}.xlsx"})
     return StreamingResponse(sheet_pdf(v, pays), media_type="application/pdf",
@@ -953,3 +993,32 @@ def clear_seed_note(db):
         v.note = ""
     db.add(models.Setting(key="visa_seed_note_off", value="1"))
     db.commit()
+
+
+def tidy_names(SessionLocal):
+    """Once (owner, 08/12/2026): the visas in progress named "<name> Visa Expenses" become "<name>" - the papers said
+    "Amaresh Ram Visa Expenses Visa Expenses". Completed ones stay as they went to petty cash and Zoho."""
+    key = "visa_tidy_names_20261208"
+    db = SessionLocal()
+    try:
+        if db.query(models.Setting).filter(models.Setting.key == key).first():
+            return
+        done = []
+        live = db.query(models.VisaFile).filter(models.VisaFile.status == "ongoing").all()
+        names = {v.person.strip().lower() for v in live}
+        for v in live:
+            new = clean_name(v.person)
+            if new != v.person and new.lower() not in names:    # never two visas in progress with one name
+                done.append(f"{v.person} -> {new}")
+                v.person = new
+        db.add(models.Setting(key=key, value=str(len(done))))
+        db.commit()
+        if done:
+            M.log_action(db, None, "visa_rename", "Visa names tidied (\"Visa Expenses\" typed after the name taken off): " + "; ".join(done))
+    except Exception:
+        import logging
+        logging.getLogger("visa").exception("visa names tidy")
+        db.rollback()
+    finally:
+        db.close()
+
