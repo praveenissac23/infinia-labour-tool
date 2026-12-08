@@ -37,13 +37,8 @@ ok(s.get(models.VisaFile, c2.id).person == "Vijay Kumar Visa Renewal Expenses", 
 s.get(models.VisaFile, a.id).person = "Amaresh Ram Visa Expenses"; s.commit()
 V.tidy_names(SessionLocal); s.expire_all()
 ok(s.get(models.VisaFile, a.id).person == "Amaresh Ram Visa Expenses", "runs once only")
-# Supplier / contact: a pick list of the ones used before (PRO petty cash and visa payments), most used first
-s.add_all([models.PettyCash(book="pro", on_date=M._dubai_today(), description="x", supplier="MOHRE", paid=10),
-           models.PettyCash(book="pro", on_date=M._dubai_today(), description="y", supplier="MOHRE", paid=10),
-           models.PettyCash(book="pro", on_date=M._dubai_today(), description="z", supplier="GDRFA", paid=10),
-           models.PettyCash(book="site", on_date=M._dubai_today(), description="w", supplier="Hardware shop", paid=10)]); s.commit()
-h = V.held_listing(s)
-ok(h["suppliers"][:2] == ["MOHRE", "GDRFA"] and "Hardware shop" not in h["suppliers"], "supplier pick list: MOHRE, GDRFA (PRO's own, most used first)", h["suppliers"])
+# Supplier / contact: only the owner's list, in his order
+ok(V.held_listing(s)["suppliers"] == ["MOHRE", "WPP", "GDRFA", "DHA & ICP", "ILOE", "RTA", "PARKIN", "DM"], "supplier pick list: the 8 fixed ones", V.held_listing(s)["suppliers"])
 # Ongoing visas: the latest first (by the date it started)
 from datetime import timedelta as _td
 old = models.VisaFile(person="Older One", kind="other", stages="[]", done="[]", started_on=M._dubai_today() - _td(days=30), status="ongoing")
@@ -64,7 +59,4 @@ s.add_all([m1, m2]); s.commit()
 s.query(models.Setting).filter(models.Setting.key == "visa_tidy_names_20261208").delete(); s.commit()
 V.tidy_names(SessionLocal); s.expire_all()
 ok(sorted([s.get(models.VisaFile, m1.id).person.lower(), s.get(models.VisaFile, m2.id).person.lower()]).count("moses") == 1, "two spellings: only one becomes 'Moses'")
-s.add_all([models.PettyCash(book="pro", on_date=M._dubai_today(), description="q", supplier="Gdrfa", paid=1),
-           models.PettyCash(book="pro", on_date=M._dubai_today(), description="q", supplier="gdrfa", paid=1)]); s.commit()
-ok(V.suppliers(s)[0].lower() == "gdrfa", "spellings counted together (GDRFA 3, MOHRE 2)", V.suppliers(s))
 print("\nALL PASS" if not fails else f"\n{fails} FAILED"); sys.exit(1 if fails else 0)

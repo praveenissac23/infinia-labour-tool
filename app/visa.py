@@ -475,19 +475,12 @@ def held_listing(db):
             "steps": steps_master(db), "suppliers": suppliers(db), "today": M._dubai_today().isoformat()}
 
 
+VISA_SUPPLIERS = ["MOHRE", "WPP", "GDRFA", "DHA & ICP", "ILOE", "RTA", "PARKIN", "DM"]
+
+
 def suppliers(db):
-    """Suppliers / contacts used before on visa payments and in the PRO petty cash - offered as a pick list (owner,
-    08/12/2026); the most used first, a new one can still be typed."""
-    from collections import Counter
-    n, spelt = Counter(), {}
-    rows = [x for (x,) in db.query(models.VisaPayment.supplier).all()] + \
-        [x for (x,) in db.query(models.PettyCash.supplier).filter(models.PettyCash.book == "pro").all()]
-    for x in rows:
-        x = " ".join(str(x or "").split())
-        if x:
-            n[x.lower()] += 1                             # "MOHRE" and "Mohre" counted as one
-            spelt.setdefault(x.lower(), x)
-    return [spelt[k] for k, _ in sorted(n.items(), key=lambda kv: (-kv[1], kv[0]))][:200]
+    """The suppliers offered for a visa payment - the owner's list (08/12/2026), in his order."""
+    return list(VISA_SUPPLIERS)
 
 
 @router.get("/store/visa/held")
