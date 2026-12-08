@@ -12106,6 +12106,19 @@ def _labour_not_service(db, e, upto):
     return round(unpaid, 2), round(vac, 2)
 
 
+DAY_BASIC_PER_30_FROM = date(2026, 12, 8)   # owner, 08/12/2026: a day's basic = basic / 30 (was basic x 12 / 365)
+
+
+def day_basic_rule(e):
+    """(numerator, denominator, words) of a day's basic for gratuity and unused leave: basic / 30 for everyone
+    working on or after 08/12/2026 and everyone after them; a settlement of someone who left before then keeps
+    basic x 12 / 365, as it was paid."""
+    left = getattr(e, "terminated_on", None)
+    if left and left < DAY_BASIC_PER_30_FROM:
+        return 12, 365, "basic x 12 / 365"
+    return 1, 30, "basic / 30"
+
+
 def gratuity_detail(e, db=None, upto=None):
     """End-of-service gratuity to date, and how it is worked out.
 
@@ -12114,9 +12127,9 @@ def gratuity_detail(e, db=None, upto=None):
     of the first five years, 30 days for each year after, in proportion
     for part of a year, never more than two years' wage in total.
 
-    Where the law leaves a choice, the one that costs the company less is
-    taken, and each is still within the law:
-      * a day's wage is the basic x 12 / 365, not the basic / 30;
+    How it is worked out:
+      * a day's wage is the basic / 30 (owner, 08/12/2026; basic x 12 / 365
+        before - kept for those who left before then, see day_basic_rule);
       * days of unpaid absence are not service and are taken out;
       * the two-year cap is two years of the basic.
     Gratuity is on the basic wage only, which is why a rise put on the
@@ -12147,9 +12160,10 @@ def gratuity_detail(e, db=None, upto=None):
     out["past_note"] = getattr(e, "past_not_service_note", "") or ""
     years = max(service - unpaid, 0) / 365.0
     basic = e.basic_salary or 0
-    daily = basic * 12 / 365.0
+    dn, dd, dhow = day_basic_rule(e)
+    daily = basic * dn / dd
     out.update(service_days=service, unpaid_days=unpaid, years=round(years, 3),
-               daily=round(daily, 2))
+               daily=round(daily, 2), daily_how=dhow)
     if years < GRATUITY_MIN_YEARS:
         out["why"] = "Under one year's service"
         return out
@@ -12164,10 +12178,10 @@ def gratuity_detail(e, db=None, upto=None):
     from fractions import Fraction as _Fr
     _yx = _Fr(str(max(service - unpaid, 0))) / 365
     _bx = _Fr(str(basic))
-    amount = min((min(_yx, 5) * GRATUITY_DAYS_FIRST_5 + max(_yx - 5, 0) * GRATUITY_DAYS_AFTER_5) * _bx * 12 / 365, _bx * 24)
+    amount = min((min(_yx, 5) * GRATUITY_DAYS_FIRST_5 + max(_yx - 5, 0) * GRATUITY_DAYS_AFTER_5) * _bx * dn / dd, _bx * 24)
     out["amount"] = pcyc.fils_down(amount) + 0.0
     out["why"] = (f"{years:.2f} yrs x {'21' if years <= 5 else '21/30'} days = {days:.1f} days"
-                  f" x {daily:,.2f} a day (basic {basic:,.0f} x 12 / 365)"
+                  f" x {daily:,.2f} a day ({dhow.replace('basic', f'basic {basic:,.0f}')})"
                   + (f", {unpaid:g} absent / leave day(s) not counted" if unpaid else "")
                   + (", capped at two years' basic" if out["capped"] else ""))
     return out
@@ -12197,7 +12211,7 @@ def _staff_dict(e, db=None):
         "years": round(_service_years(e), 2),
         "gratuity": (g := gratuity_detail(e, db))["amount"],
         "gratuity_why": g["why"], "gratuity_entitled": g["entitled"],
-        "gratuity_daily": g["daily"], "gratuity_days": g["days"],
+        "gratuity_daily": g["daily"], "gratuity_days": g["days"], "gratuity_daily_how": g.get("daily_how", ""),
         "active": e.active,
     }
 
@@ -15081,7 +15095,7 @@ def _labour_gratuity_one(db, emp_no):
             {"Item": "Absent / leave days", "Detail": f"{g.get('unpaid_days', 0):g}"},
             {"Item": "Service counted", "Detail": f"{g['years']:.2f} years"},
             {"Item": "Basic wage", "Detail": f"{(e.basic_salary or 0):,.2f}"},
-            {"Item": "A day's basic (basic x 12 / 365)", "Detail": f"{g['daily']:,.2f}"},
+            {"Item": f"A day's basic ({g.get('daily_how') or 'basic / 30'})", "Detail": f"{g['daily']:,.2f}"},
             {"Item": "Days accrued (21 a year first 5 years, 30 after)", "Detail": f"{g['days']:.1f}"},
             {"Item": "Basis", "Detail": basis + (" (capped at two years' basic)" if g["capped"] else "")},
             {"Item": "Gratuity to date", "Detail": f"{g['amount']:,.2f}"},
@@ -15465,14 +15479,14 @@ def _gratuity_parts(db, emp_no=""):
                 {"Item": "Absent / leave days", "Detail": f"{g1.get('unpaid_days', 0) or 0:g}"},
                 {"Item": "Service counted", "Detail": f"{g1['years']:.2f} years" if g1.get("years") is not None else "-"},
                 {"Item": "Basic wage", "Detail": f"{s['basic']:,.2f}"},
-                {"Item": "A day's basic (basic x 12 / 365)", "Detail": f"{s['gratuity_daily']:,.2f}"},
+                {"Item": f"A day's basic ({g1.get('daily_how') or 'basic / 30'})", "Detail": f"{s['gratuity_daily']:,.2f}"},
                 {"Item": "Days accrued (21 a year first 5 years, 30 after)", "Detail": f"{s['gratuity_days']:.1f}"},
                 {"Item": "Basis", "Detail": r["Basis"]},
                 {"Item": "Gratuity to date", "Detail": f"{s['gratuity']:,.2f}"},
                 {"Item": "Working", "Detail": s.get("gratuity_why") or "-"}]
         return rows, f"End of Service Gratuity - {s['name']}", f"As at {_dubai_today():%d/%m/%Y}   |   UAE labour law, article 51"
     sub = (f"{len(rows)} staff   |   Liability {sum(r['Gratuity To Date'] for r in rows):,.2f}"
-           f"   |   21 / 30 days' basic a year, basic x 12 / 365 a day   |   As at {_dubai_today():%d/%m/%Y}")
+           f"   |   21 / 30 days' basic a year, basic / 30 a day   |   As at {_dubai_today():%d/%m/%Y}")
     return rows, "End of Service Gratuity", sub
 
 

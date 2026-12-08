@@ -11,8 +11,9 @@ The law (UAE Federal Decree-Law 33 of 2021) and the house rule of
 paying only what the law requires:
   * Gratuity (art. 51): none under a year's service; 21 days' BASIC for
     each of the first five years, 30 after, pro rata, capped at two
-    years' basic. Unpaid absence is not service. A day's basic is taken
-    as basic x 12 / 365 (see main.gratuity_detail).
+    years' basic. Unpaid absence is not service. A day's basic is
+    basic / 30 (owner, 08/12/2026; basic x 12 / 365 for anyone who left
+    before then - see main.day_basic_rule), for gratuity and unused leave.
   * Resigning no longer reduces gratuity - the old one-third / two-
     thirds cut went with the 1980 law - so the reason changes only the
     notice, never the gratuity.
@@ -231,7 +232,8 @@ def settlement(db, emp_no, q):
     # A labourer's monthly figure is his total salary (basic + fixed
     # allowance on the labour master), not basic + an office allowance.
     gross = round(e.total_salary or 0, 2) if not e.staff else M._gross(e)
-    day_basic = round(basic * 12 / 365.0, 2)       # gratuity and leave
+    dn, dd, dhow = M.day_basic_rule(e)             # basic / 30 (basic x 12 / 365 for those who left before 08/12/2026)
+    day_basic = round(basic * dn / dd, 2)          # gratuity and leave
     day_gross = round(gross / 30.0, 2)             # notice: a month's wage for 30 days
 
     g = M.gratuity_detail(e, db, last)
@@ -245,7 +247,7 @@ def settlement(db, emp_no, q):
     if grat and e.staff:
         from fractions import Fraction
         yx = Fraction(str(max(g["service_days"] - g["unpaid_days"], 0))) / 365
-        dbx = Fraction(str(basic)) * 12 / 365
+        dbx = Fraction(str(basic)) * dn / dd
         f5x, allx = min(yx, 5) * 21 * dbx, min(yx, 5) * 21 * dbx + max(yx - 5, 0) * 30 * dbx
         if not g.get("capped"):
             # the total cut down once (= the Gratuity screen); the two lines add up to it exactly
@@ -255,15 +257,15 @@ def settlement(db, emp_no, q):
         else:
             f5, a5 = om.pay_down(f5x), om.pay_down(allx - f5x)
     elif grat:
-        f5 = round(min(yrs, 5) * 21 * basic * 12 / 365.0, 2)
-        a5 = round(max(yrs - 5, 0) * 30 * basic * 12 / 365.0, 2)
+        f5 = round(min(yrs, 5) * 21 * basic * dn / dd, 2)
+        a5 = round(max(yrs - 5, 0) * 30 * basic * dn / dd, 2)
         if not g.get("capped"):
             grat = round(f5 + a5, 2)
 
     # Unused leave, on the basic.
     auto_leave, leave_note, prof = _leave_owed(db, e, last)
     leave_days = auto_leave if q.get("leave_days") in (None, "") else max(_f(q.get("leave_days")), 0.0)
-    leave_pay = (om.pay_down(om.D(leave_days) * om.D(basic) * 12 / om.D(365)) if e.staff
+    leave_pay = (om.pay_down(om.D(leave_days) * om.D(basic) * dn / om.D(dd)) if e.staff
                  else round(leave_days * day_basic, 2))
 
     # Salary for the last month's days not yet paid.
@@ -324,7 +326,7 @@ def settlement(db, emp_no, q):
     if exact:
         from fractions import Fraction as Fr
         fx = lambda v: Fr(str(float(v or 0)))
-        dayB = fx(basic) * 12 / 365
+        dayB = fx(basic) * dn / dd
         yrsF = max(fx(g["service_days"]) - fx(g["unpaid_days"]), 0) / 365
         f5x = min(yrsF, 5) * 21 * dayB if grat else Fr(0)
         a5x = max(yrsF - 5, 0) * 30 * dayB if grat else Fr(0)
@@ -424,7 +426,7 @@ def settlement(db, emp_no, q):
                   "other_ded": other_ded, "other_add_note": q.get("other_add_note") or "",
                   "other_ded_note": q.get("other_ded_note") or "", "contract": ctype,
                   "settled_on": (M._as_date(q.get("settled_on")) or today).isoformat()},
-        "salary": {"basic": basic, "gross": gross, "day_basic": day_basic, "day_gross": day_gross},
+        "salary": {"basic": basic, "gross": gross, "day_basic": day_basic, "day_gross": day_gross, "day_basic_how": dhow},
         "service": {"days": g["service_days"], "unpaid": g["unpaid_days"],
                     "unpaid_only": g.get("unpaid_only_days", g["unpaid_days"]), "vacation": g.get("vacation_days", 0.0), "past": g.get("past_days", 0.0),
                     "counted": max(g["service_days"] - g["unpaid_days"], 0),
@@ -546,7 +548,7 @@ def _details(s):
 def _basis(s):
     i, sal, sv = s["input"], s["salary"], s["service"]
     return [("Basic salary", _money(sal["basic"])), ("Gross salary", _money(sal["gross"])),
-            ("Daily basic (basic x 12 / 365)", _money(sal["day_basic"])),
+            (f"Daily basic ({sal.get('day_basic_how') or 'basic / 30'})", _money(sal["day_basic"])),
             ("Service days", f"{sv['days']:,}"),
             ("Absent / leave days", f"{sv['unpaid']:g}"),
             ("Unused leave days", f"{i['leave_days']:g}"),

@@ -18394,7 +18394,7 @@ async function labGratShowInner() {
       ${kv("Absent / leave days", g.unpaid_days ? g.unpaid_days : "none")}
       ${kv("Service counted", w.joined_on ? `${g.years.toFixed(2)} years` : "-")}
       ${kv("Basic wage", hrMoney(w.basic))}
-      ${kv("A day's basic (basic x 12 / 365)", hrMoney(g.daily))}
+      ${kv(`A day's basic (${escapeHtml(g.daily_how || "basic / 30")})`, hrMoney(g.daily))}
       ${kv("Days accrued (21 a year, 30 after 5)", g.days ? g.days.toFixed(1) : "-")}
       ${kv("Gratuity to date", `<span class="net">${hrMoney(g.amount)}</span>`)}
     </div>
@@ -19994,7 +19994,7 @@ async function renderGratuityInner() {
       ${kv("Absent / leave days", g.unpaid_days ? g.unpaid_days : "none")}
       ${kv("Service counted", s.joined_on ? `${g.years.toFixed(2)} years` : "-")}
       ${kv("Basic wage", hrMoney(s.basic))}
-      ${kv("A day's basic (basic x 12 / 365)", hrMoney(g.daily))}
+      ${kv(`A day's basic (${escapeHtml(g.daily_how || "basic / 30")})`, hrMoney(g.daily))}
       ${kv("Days accrued (21 a year, 30 after 5)", g.days ? g.days.toFixed(1) : "-")}
       ${kv("Gratuity to date", `<span class="net">${hrMoney(g.amount)}</span>`)}
     </div>
@@ -24839,7 +24839,7 @@ async function fsDraw() {
     <div class="hr-steps" style="margin-bottom:12px;">
       <div class="hr-kv"><span>Service</span><b>${escapeHtml(sv.text)} (${sv.counted.toLocaleString()} days counted${sv.unpaid ? `, ${sv.unpaid} unpaid out` : ""})</b></div>
       <div class="hr-kv"><span>Basic / gross</span><b>${hrMoney(sal.basic)} / ${hrMoney(sal.gross)}</b></div>
-      <div class="hr-kv"><span>Daily basic (x 12 / 365)</span><b>${hrMoney(sal.day_basic)}</b></div>
+      <div class="hr-kv"><span>Daily basic (${escapeHtml(sal.day_basic_how || "basic / 30")})</span><b>${hrMoney(sal.day_basic)}</b></div>
       <div class="hr-kv"><span>Gratuity</span><b>${g.amount ? `${g.first5.toFixed(3)} yrs x 21${g.after5 ? ` + ${g.after5.toFixed(3)} yrs x 30` : ""} days` : "none"}</b></div>
       <div class="hr-kv"><span>Unused leave</span><b>${i.leave_days} days <span class="hr-nil">(${escapeHtml(i.leave_note)})</span></b></div>
     </div>

@@ -39,8 +39,8 @@ rows = {x["Code"]: x for x in r.json()["rows"]}
 a = rows["L-900"]
 ck("absent halves and leave days counted together", a["Absent / leave days"] == 11.5, a)
 yrs = (3 * 365 - 11.5) / 365
-want = round(yrs * 21 * 1095 * 12 / 365, 2)
-ck("gratuity = years x 21 x day's basic", abs(a["Gratuity to date"] - want) < 0.02, (a["Gratuity to date"], want))
+want = round(yrs * 21 * 1095 / 30, 2)                    # a day's basic = basic / 30 (owner, 08/12/2026)
+ck("gratuity = years x 21 x day's basic (basic / 30)", abs(a["Gratuity to date"] - want) < 0.02, (a["Gratuity to date"], want))
 ck("under a year: none, with the reason", rows["L-901"]["Gratuity to date"] == 0 and "one year" in rows["L-901"]["Note"], rows["L-901"])
 ck("total adds up", abs(r.json()["total"] - sum(x["Gratuity to date"] for x in r.json()["rows"])) < 0.02)
 tok = c.post("/auth/download-token", headers=H).json().get("token") if c.post("/auth/download-token", headers=H).status_code == 200 else None
@@ -65,5 +65,14 @@ FAIL2 = []
 s = SessionLocal(); e = s.query(models.Employee).filter_by(emp_no="L-900").first(); e.past_not_service = 30; e.past_not_service_note = "old statements"; s.commit(); s.close()
 f2 = c.get("/employees/labour-gratuity/L-900", headers=H).json()["gratuity"]
 yrs2 = (3 * 365 - 11.5 - 30) / 365
-ck("past days lower the service", f2["past_days"] == 30 and abs(f2["amount"] - round(yrs2 * 21 * 1095 * 12 / 365, 2)) < 0.02, f2)
+ck("past days lower the service", f2["past_days"] == 30 and abs(f2["amount"] - round(yrs2 * 21 * 1095 / 30, 2)) < 0.02, f2)
+ck("the screen says how: basic / 30", f2.get("daily_how") == "basic / 30" and f2["daily"] == 36.5, f2)
+# The sheet's example: basic 3,200 -> 106.67 a day; 37.3 days -> 3,978.67 (was 105.21 / 3,919.26 with x 12 / 365)
+ck("basic 3,200: a day's basic 106.67", round(3200 / 30, 2) == 106.67 and main.day_basic_rule(models.Employee(basic_salary=3200))[:2] == (1, 30))
+# Someone who left before 08/12/2026 keeps the figure he was paid on: basic x 12 / 365
+s = SessionLocal(); e = s.query(models.Employee).filter_by(emp_no="L-900").first(); e.terminated_on = date(2026, 12, 7); s.commit()
+g_old = main.gratuity_detail(e, s); s.close()
+yrs3 = (max((date(2026, 12, 7) - j).days + 1, 0) - g_old["unpaid_days"]) / 365
+ck("left before 08/12/2026: basic x 12 / 365, as paid", g_old["daily_how"] == "basic x 12 / 365" and g_old["daily"] == 36.0
+   and (g_old["amount"] == 0 or abs(g_old["amount"] - round(yrs3 * 21 * 1095 * 12 / 365, 2)) < 0.02), g_old)
 print("\nALL PASS (past days)" if not FAIL else f"\n{len(FAIL)} FAILED: {FAIL}")
