@@ -10889,6 +10889,25 @@ def lpo_site_codes(location):
     return [c for c in (x.strip() for x in _re.split(r"[,/&;]+", location or "")) if c]
 
 
+def lpo_site_plot(code):
+    """A site's plot no for the order: the Sites list's, else the one typed on its own last order (10/12/2026: 907 has
+    none in Sites - "3471003 (VE228)" was typed on its order of 28/11 - so 907 & 909 printed 909's plot alone)."""
+    st = db_session_site(code)
+    if st and (st.plot_no or "").strip():
+        return st.plot_no.strip()
+    from database import SessionLocal
+    s = SessionLocal()
+    try:
+        o = (s.query(models.PurchaseOrder).filter(func.trim(models.PurchaseOrder.project_location) == code,
+                                                  func.coalesce(models.PurchaseOrder.plot_no, "") != "")
+             .order_by(models.PurchaseOrder.id.desc()).first())
+        return (o.plot_no or "").strip() if o else ""
+    except Exception:
+        return ""
+    finally:
+        s.close()
+
+
 def lpo_plot_text(o):
     """Project & Plot No for the printed order (16 Nov 2026). An order for two or more sites shows every site's plot,
     each with its site: '912: 3473253 / 925: 3471006'. What was typed in the box wins - unless it is only the first
@@ -10897,11 +10916,10 @@ def lpo_plot_text(o):
     codes = lpo_site_codes(o.project_location)
     if len(codes) < 2:
         return typed
-    found = [(c, db_session_site(c)) for c in codes]
-    plots = [(c, (s.plot_no or "").strip()) for c, s in found if s and (s.plot_no or "").strip()]
-    # what the form fills in by itself ("912: 3473253 / 925: 3471006", or the first plot alone) prints site by site;
+    plots = [(c, p) for c, p in ((c, lpo_site_plot(c)) for c in codes) if p]
+    # what the form fills in by itself ("912: 3473253 / 925: 3471006", or one site's plot alone) prints site by site;
     # anything else typed by hand prints as typed
-    auto = not typed or typed == plots[0][1] if len(plots) >= 2 else False
+    auto = (not typed or any(typed == p for _, p in plots)) if len(plots) >= 2 else False
     if len(plots) >= 2 and typed and not auto:
         import re as _re
         rest = typed

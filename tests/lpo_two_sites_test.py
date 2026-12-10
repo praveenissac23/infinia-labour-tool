@@ -23,6 +23,13 @@ ck("a plot typed by hand wins", M.lpo_plot_text(O("T912,T925", "Plots 3473253 & 
 ck("one site: as typed", M.lpo_plot_text(O("T912", "3473253")) == "3473253")
 ck("second site has no plot: as typed", M.lpo_plot_text(O("T912,T926", "3473253")) == "3473253")
 ck("an unknown site: as typed", M.lpo_plot_text(O("T912,XYZ", "3473253")) == "3473253")
+# 907 & 909 (10/12/2026): 907 has no plot in Sites, but "3471003 (VE228)" was typed on its own order - both print,
+# also on the order saved with 909's plot alone
+db.add(models.Site(code="T907", plot_no="", address="")); db.add(models.Site(code="T909", plot_no="3470997", address="SOBHA HARTLAND-VE233"))
+db.add(models.PurchaseOrder(po_no=29990001, ref="IC/LPO/29990001", order_date=__import__("datetime").date(2026, 11, 28), project_location="T907", plot_no="3471003 (VE228)")); db.commit()
+ck("site with no plot in Sites: the one typed on its own last order", M.lpo_site_plot("T907") == "3471003 (VE228)", M.lpo_site_plot("T907"))
+ck("907 & 909 with 909's plot typed: both plots, each with its site",
+   M.lpo_plot_text(O("T907,T909", "3470997")) == "T907 \u2013 3471003 (VE228)\nT909 \u2013 3470997", M.lpo_plot_text(O("T907,T909", "3470997")))
 ck("delivery address: both, each with its site", M.lpo_address_text(O("T912,T925")) == "T912 \u2013 SOBHA HARTLAND-WS37\nT925 \u2013 SOBHA HARTLAND-VE225", M.lpo_address_text(O("T912,T925")))
 ck("project location printed as 'T912 & T925'", M.lpo_location_text(O("T912,T925")) == "T912 & T925" and M.lpo_location_text(O("T912")) == "T912")
 ck("delivery address: one site", M.lpo_address_text(O("T912")) == "SOBHA HARTLAND-WS37")
