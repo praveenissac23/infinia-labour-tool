@@ -14,6 +14,11 @@ jobs:
           fetch-depth: 0        # some tests compare with an older commit
       - uses: actions/setup-python@v5
         with:
+          python-version: "3.11"
+      - name: The live server's Python (3.11) can read every file - else the app does not start (10/12/2026)
+        run: python3 -m compileall -q app tests > /dev/null
+      - uses: actions/setup-python@v5
+        with:
           python-version: "3.12"
           cache: pip
       - name: Tools the app uses (PDF text, scans, Excel recalculation)
