@@ -13,7 +13,7 @@ Every path is under a prefix nginx already forwards: /employees/,
 """
 import json
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Body
@@ -457,7 +457,13 @@ def leave_state(db, e, p, group, today=None):
     paid_rows = (db.query(models.PayItem)
                    .filter(models.PayItem.employee_id == e.id, models.PayItem.category == "leave_salary",
                            models.PayItem.leave_days > 0).all())
-    paid_items = [x for x in paid_rows if not (x.source or "").startswith("leave:")]
+    def _in_period(x):                    # only payments within the period counted (not before an opening balance)
+        try:
+            m0 = datetime.strptime(f"1 {x.month_year}", "%d %B %Y").date()
+        except ValueError:
+            return True
+        return start.replace(day=1) <= m0 <= end
+    paid_items = [x for x in paid_rows if not (x.source or "").startswith("leave:") and _in_period(x)]
     before = round((p.leave_paid_before or 0.0) if p else 0.0, 1)
     paid = round(before + sum(x.leave_days or 0 for x in paid_items), 1)
     out["paid_before"] = before
@@ -1085,6 +1091,8 @@ def save_person(emp_no: str, payload: dict = Body(...), db: Session = Depends(ge
             v = float(v) if v not in (None, "") else None
             if k in ("leave_opening", "leave_paid_before"):
                 v = v or 0.0
+            if k == "leave_paid_before":
+                v = max(v, 0.0)
             if k in ("leave_months", "ticket_every_years") and v is not None:
                 v = int(v)
         else:

@@ -12312,6 +12312,16 @@ def staff_file(emp_no: str, db: Session = Depends(get_db), user: models.User = H
             "history": hist}
 
 
+@app.get("/employees/staff/{emp_no}/leave")
+def staff_leave_balance(emp_no: str, db: Session = Depends(get_db), user: models.User = HR):
+    """His leave on the staff record (10/12/2026): earned - taken - paid as leave salary = unused."""
+    import people
+    e = _staff_by_code(db, emp_no)
+    p = db.query(models.PeopleProfile).filter(models.PeopleProfile.employee_id == e.id).first()
+    g = "labour" if not e.staff else ("local" if (e.pay_group or "") == "local" else "office")
+    return people.leave_state(db, e, p, g)
+
+
 @app.put("/employees/staff/{emp_no}")
 def save_staff(emp_no: str, payload: dict = Body(...), db: Session = Depends(get_db),
                 user: models.User = HR):
@@ -12345,6 +12355,19 @@ def save_staff(emp_no: str, payload: dict = Body(...), db: Session = Depends(get
                             "pension. Household and other staff are paid on the office staff statement.")
     # The People register follows the statement he is paid on.
     prof = db.query(models.PeopleProfile).filter(models.PeopleProfile.employee_id == e.id).first()
+    if "leave_paid_before" in payload:
+        # leave days paid as leave salary before the app (10/12/2026) - off the leave balance and the final settlement
+        try:
+            lpb = max(float(str(payload.get("leave_paid_before") or 0).replace(",", "")), 0.0)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Leave days paid before the app: a number of days, e.g. 30.")
+        if not prof:
+            prof = models.PeopleProfile(employee_id=e.id, group="local" if e.pay_group == "local" else "office")
+            db.add(prof)
+        if round(prof.leave_paid_before or 0, 1) != round(lpb, 1):
+            log_action(db, user.id, "leave_paid_before", f"{e.emp_no} {e.name}: leave days paid before the app "
+                       f"{prof.leave_paid_before or 0:g} -> {lpb:g}")
+        prof.leave_paid_before = lpb
     if prof and prof.group in ("office", "local"):
         prof.group = "local" if e.pay_group == "local" else "office"
     was = (round(e.basic_salary or 0, 2), round(e.allowance or 0, 2))
@@ -13825,9 +13848,15 @@ def _item_from_payload(db, payload):
     return e, month, first, direction, cat, amount
 
 
-def _leave_days_of(payload, cat):
-    """Leave salary: how many leave days it pays for (10/12/2026) - required, they come off the leave balance."""
+def _leave_days_of(payload, cat, old_without_days=False):
+    """Leave salary: how many leave days it pays for (10/12/2026) - required when paid instead of leave, they come off
+    the leave balance. For a vacation already recorded (Staff > Leave / Absence) the days are taken already: 0.
+    An older entry with no days can still be corrected without them."""
     if cat != "leave_salary":
+        return 0.0
+    if (payload.get("leave_for") or "") == "vacation":
+        return 0.0
+    if old_without_days and payload.get("leave_days") in (None, "", 0, "0"):
         return 0.0
     try:
         d = float(str(payload.get("leave_days") or 0).replace(",", ""))
@@ -13835,7 +13864,8 @@ def _leave_days_of(payload, cat):
         d = 0
     if d <= 0 or d > 120:
         raise HTTPException(status_code=400, detail="How many leave days does this leave salary pay for? (e.g. 30) - "
-                                                    "they come off the leave balance, so the final settlement does not pay them again.")
+                                                    "they come off the leave balance, so the final settlement does not pay them again. "
+                                                    "If it is for a vacation already recorded, choose 'For a vacation already recorded'.")
     return round(d, 1)
 
 
@@ -13863,7 +13893,8 @@ def edit_pay_item(item_id: int, payload: dict = Body(...), db: Session = Depends
     old_e = db.query(models.Employee).filter(models.Employee.id == i.employee_id).first()
     _guard_months(db, old_e, [datetime.strptime(f"1 {i.month_year}", "%d %B %Y").date()])
     e, month, first, direction, cat, amount = _item_from_payload(db, payload)
-    days = 0.0 if (i.source or "").startswith("leave:") else _leave_days_of(payload, cat)   # a vacation's: its days are taken
+    days = 0.0 if (i.source or "").startswith("leave:") else \
+        _leave_days_of(payload, cat, old_without_days=(i.category == "leave_salary" and not i.leave_days))   # a vacation's: its days are taken
     _guard_months(db, e, [first])
     i.employee_id, i.month_year, i.direction, i.category, i.amount = e.id, month, direction, cat, amount
     i.leave_days = days

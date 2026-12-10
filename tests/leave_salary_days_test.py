@@ -37,20 +37,18 @@ Q = "last_day=2026-12-10"
 d0 = c.get(f"/employees/staff/IX017/settlement?{Q}", headers=A).json()
 ck("before: 22 months earned, nothing used - 55 days unused", d0["input"]["leave_days"] == 55, d0["input"]["leave_days"])
 
-# the past: 30 days paid as leave salary before the app - typed once on the leave card
-pid = c.get("/store/people/IX017", headers=A).json() if False else None
-p = db.query(models.PeopleProfile).filter_by(employee_id=ar.id).first() or models.PeopleProfile(employee_id=ar.id)
-db.add(p); db.commit()
-r = c.put(f"/people/{ar.id}", headers=A, json={"profile": {"leave_paid_before": 30}})
-if r.status_code == 404 or r.status_code == 405:
-    p.leave_paid_before = 30; db.commit()
+# the past: 30 days paid as leave salary before the app - typed once on the Staff Register (Edit)
+r = c.put("/employees/staff/IX017", headers=A, json={"leave_paid_before": 30})
+ck("Staff Register edit: 'Leave days paid before the app' 30 saved", r.status_code == 200, r.text[:300])
 db.expire_all()
 lv = people.leave_state(db, db.get(models.Employee, ar.id), db.query(models.PeopleProfile).filter_by(employee_id=ar.id).first(), "office", today=date(2026, 12, 10))
+sl = c.get("/employees/staff/IX017/leave", headers=A).json()
+ck("Staff Register leave line: 55 earned - 0 taken - 30 paid = 25 unused", sl["accrued"] == 55 and sl["paid_instead"] == 30 and sl["balance"] == 25, sl)
 ck("leave card: 55 earned - 30 paid as leave salary = 25", lv["paid_instead"] == 30 and lv["balance"] == 25 and lv["paid_list"][0]["month"] == "Before the app", lv)
 d1 = c.get(f"/employees/staff/IX017/settlement?{Q}", headers=A).json()
+enc = {r[0] if isinstance(r, (list, tuple)) else r.get("label"): (r[1] if isinstance(r, (list, tuple)) else r.get("amount")) for r in d1.get("payables", [])}
 ck("final settlement: 25 unused days, leave encashment 2,666.66 (accountant's figure)", d1["input"]["leave_days"] == 25
-   and abs(d1["pay"]["leave_pay"] - 2666.66) < 0.005 if isinstance(d1.get("pay"), dict) and "leave_pay" in d1["pay"] else d1["input"]["leave_days"] == 25,
-   (d1["input"]["leave_days"], {k: v for k, v in d1.items() if k in ("pay", "totals")}))
+   and abs((enc.get("Leave encashment") or 0) - 2666.66) < 0.005, (d1["input"]["leave_days"], d1.get("payables")))
 ck("... the settlement says why: '55 earned - 0 taken - 30 paid as leave salary'", "30 paid as leave salary" in str(d1["input"].get("leave_note", "")), d1["input"].get("leave_note"))
 
 # the future: leave salary in a month's payroll needs its days
@@ -73,6 +71,20 @@ ck("corrected to 15 days: 40 unused", r.status_code == 200 and d3["input"]["leav
 e2 = db.get(models.Employee, b2.id)
 items = db.query(models.PayItem).filter_by(employee_id=b2.id, category="leave_salary").all()
 ck("payroll remark: 'Leave salary - 15 days 1,500.00'", "Leave salary - 15 days 1,500.00" in main._auto_remark(items, "", 0), main._auto_remark(items, "", 0))
+# People page save (the leave card): the same field
+r = c.put("/employees/people/IX018", headers=A, json={"profile": {"leave_paid_before": -5}})
+ck("People leave card: saved, never below 0", r.status_code == 200 and (db.query(models.PeopleProfile).filter_by(employee_id=b2.id).first().leave_paid_before or 0) == 0, r.text[:200])
+# a vacation already recorded, its leave salary added by hand: no days (they are taken already) - not counted twice
+r = c.post("/employees/pay-items", headers=A, json={"emp_no": "IX018", "month_year": "April 2026", "direction": "add",
+                                                     "category": "leave_salary", "amount": 3000, "leave_for": "vacation"})
+d4 = c.get(f"/employees/staff/IX018/settlement?{Q}", headers=A).json()
+ck("leave salary for a vacation already recorded: saved with no days, balance unchanged (40)", r.status_code == 200 and r.json()["leave_days"] == 0 and d4["input"]["leave_days"] == 40, (r.text[:200], d4["input"]["leave_days"]))
+# an older leave salary with no days (live: August 2026) can still be corrected without them
+old = models.PayItem(employee_id=b2.id, month_year="August 2026", direction="add", category="leave_salary", amount=7000)
+db.add(old); db.commit()
+r = c.put(f"/employees/pay-items/{old.id}", headers=A, json={"emp_no": "IX018", "month_year": "August 2026", "direction": "add",
+                                                              "category": "leave_salary", "amount": 7000, "notes": "corrected note"})
+ck("an older leave salary without days: a note can still be corrected", r.status_code == 200, r.text[:200])
 c.__exit__(None, None, None)
 print("\nALL PASS" if not FAIL else f"\n{len(FAIL)} FAILED: {FAIL}")
 sys.exit(1 if FAIL else 0)

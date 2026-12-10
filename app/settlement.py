@@ -104,7 +104,8 @@ def _leave_owed(db, e, last):
             earned = 0.0 if months < 6 else 2.0 * months
             earned += (p.leave_opening or 0.0) if p else 0.0
             bal = min(bal, earned - (lv.get("taken") or 0.0) - (lv.get("paid_instead") or 0.0))
-            note = f"under a year: {earned:g} earned (2 days a month after 6 months) - {lv.get('taken', 0):g} taken"
+            note = f"under a year: {earned:g} earned (2 days a month after 6 months) - {lv.get('taken', 0):g} taken" + \
+                (f" - {lv.get('paid_instead'):g} paid as leave salary" if lv.get("paid_instead") else "")
     return max(round(bal, 1), 0.0), note, p
 
 
