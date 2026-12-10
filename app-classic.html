@@ -5625,7 +5625,7 @@ try { if (!sessionStorage.getItem("infinia_token") && localStorage.getItem("infi
                 </select></label>
                 <label class="hr-field"><span>For</span><select id="hr-item-cat" style="width:210px;" onchange="hrItemCatChanged()"></select></label>
                 <label class="hr-field"><span>Amount</span><input type="text" inputmode="decimal" id="hr-item-amount" placeholder="e.g. 500.00" style="width:120px;"></label>
-                <label class="hr-field" id="hr-item-for-f" style="display:none;"><span>Leave salary for</span><select id="hr-item-for" style="width:240px;" onchange="hrItemCatChanged()">
+                <label class="hr-field" id="hr-item-for-f" style="display:none;"><span>Leave salary for</span><select id="hr-item-for" style="width:240px;" onchange="hrItemCatChanged()" title="Paid instead of leave: the employee did not go on leave - type the days, they come off the leave balance. A vacation already recorded: the leave is entered under Absence, so no days here">
                   <option value="instead">Paid instead of leave (days)</option><option value="vacation">A vacation already recorded</option></select></label>
                 <label class="hr-field" id="hr-item-days-f" style="display:none;"><span>Leave days paid</span><input type="text" inputmode="decimal" id="hr-item-days" placeholder="e.g. 30" style="width:100px;" title="The leave days this leave salary pays for - they come off the leave balance, so the final settlement does not pay them again"></label>
                 <label class="hr-field"><span>Note (prints as the remark)</span><input type="text" id="hr-item-note" style="width:220px;" placeholder="e.g. SOE Fee 241.50"></label>
