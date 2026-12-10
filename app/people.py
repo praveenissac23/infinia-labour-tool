@@ -394,7 +394,9 @@ def leave_state(db, e, p, group, today=None):
     end = today
     if e.terminated_on and e.terminated_on < end:
         end = e.terminated_on
-    served = _months_between(start, end)
+    # the last day counts as served (10/12/2026): 11/02/2025 to 10/12/2026 is 22 months, as the settlement's
+    # "1 yr 10 mo 0 d" says - not 21 (52.5 days instead of 55)
+    served = _months_between(start, end + timedelta(days=1))
     out["accrued"] = round(opening + days * served / months, 1)
 
     # Days taken: the Absence register for anyone paid monthly, the
@@ -450,7 +452,19 @@ def leave_state(db, e, p, group, today=None):
     out["from_register"] = from_register
     taken = round(sum(pn for _, pn in vac), 1)
     out["taken"] = taken
-    out["balance"] = round(out["accrued"] - taken, 1)
+    # Leave salary paid instead of leave (10/12/2026): the days it paid for are used up, the same as days taken -
+    # entered with the leave salary in the payroll, and once for what was paid before the app.
+    paid_rows = (db.query(models.PayItem)
+                   .filter(models.PayItem.employee_id == e.id, models.PayItem.category == "leave_salary",
+                           models.PayItem.leave_days > 0).all())
+    paid_items = [x for x in paid_rows if not (x.source or "").startswith("leave:")]
+    before = round((p.leave_paid_before or 0.0) if p else 0.0, 1)
+    paid = round(before + sum(x.leave_days or 0 for x in paid_items), 1)
+    out["paid_before"] = before
+    out["paid_instead"] = paid
+    out["paid_list"] = ([{"month": "Before the app", "days": before, "amount": None}] if before else []) + \
+        [{"month": x.month_year, "days": round(x.leave_days, 1), "amount": round(x.amount or 0, 2)} for x in paid_items]
+    out["balance"] = round(out["accrued"] - taken - paid, 1)
     # Vacations as spells, most recent first.
     spells = []
     for d0, pn in vac:
@@ -463,7 +477,7 @@ def leave_state(db, e, p, group, today=None):
         a, b, n = spells[-1]
         out["last_vacation"] = f"{a:%d/%m/%Y} - {b:%d/%m/%Y} ({n:g} d)" if a != b else f"{a:%d/%m/%Y} ({n:g} d)"
     # The next block of leave falls due when its period completes.
-    blocks_used = int(max(taken - opening, 0) // days)
+    blocks_used = int(max(taken + paid - opening, 0) // days)
     due = _add_months(start, months * (blocks_used + 1))
     out["next_due"] = _d(due)
     out["due_state"] = "due" if due <= today else "ahead"
@@ -511,7 +525,7 @@ def _profile_dict(p):
 
 
 PROFILE_DATES = {"date_of_birth", "contract_expiry", "leave_opening_on", "last_ticket_on"}
-PROFILE_NUMBERS = {"leave_days", "leave_months", "leave_opening", "ticket_every_years"}
+PROFILE_NUMBERS = {"leave_days", "leave_months", "leave_opening", "leave_paid_before", "ticket_every_years"}
 
 
 # ---- Leave register: spells of leave ----------------------------------------
@@ -1069,7 +1083,7 @@ def save_person(emp_no: str, payload: dict = Body(...), db: Session = Depends(ge
             v = M._as_date(v)
         elif k in PROFILE_NUMBERS:
             v = float(v) if v not in (None, "") else None
-            if k == "leave_opening":
+            if k in ("leave_opening", "leave_paid_before"):
                 v = v or 0.0
             if k in ("leave_months", "ticket_every_years") and v is not None:
                 v = int(v)

@@ -929,6 +929,9 @@ class PayItem(Base):
     # Set when the item was raised by something else - a vacation's
     # leave salary - so it follows that entry when it is changed.
     source = Column(String, default="")                        # "" | leave:<batch>
+    # Leave salary paid instead of leave (10/12/2026): the leave days it pays for - they come off the leave
+    # balance, so the final settlement does not pay them again. 0 for everything else.
+    leave_days = Column(Float, default=0.0)
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
@@ -1060,6 +1063,7 @@ class PeopleProfile(Base):
     leave_months = Column(Integer, nullable=True)  # period in months, blank = group rule
     leave_opening = Column(Float, default=0.0)     # balance carried in from before the app
     leave_opening_on = Column(Date, nullable=True) # the day that opening balance stood
+    leave_paid_before = Column(Float, default=0.0) # leave days paid as leave salary before the app (10/12/2026)
     ticket_every_years = Column(Integer, default=2)
     last_ticket_on = Column(Date, nullable=True)
 

@@ -271,7 +271,8 @@ ITEMS = [
 ]
 for emp, d, cat, amt, note in ITEMS:
     r = c.post('/employees/pay-items', json={'emp_no': emp, 'month_year': CYCLE,
-               'direction': d, 'category': cat, 'amount': amt, 'notes': note}, headers=H)
+               'direction': d, 'category': cat, 'amount': amt, 'notes': note,
+               'leave_days': 30 if cat == 'leave_salary' else 0}, headers=H)    # leave salary carries its days (10/12/2026)
     assert r.status_code == 200, r.text[:200]
 # Jomon's August air ticket was paid before the rule that office staff get
 # none (11 Oct 2026). It stands in the signed month as it was, so it is

@@ -95,14 +95,15 @@ def _leave_owed(db, e, last):
     group = "labour" if not e.staff else ("local" if (e.pay_group or "") == "local" else "office")
     lv = people.leave_state(db, e, p, group, today=last)
     bal = lv.get("balance") or 0.0
-    note = f"{lv.get('accrued', 0):g} earned - {lv.get('taken', 0):g} taken"
+    note = f"{lv.get('accrued', 0):g} earned - {lv.get('taken', 0):g} taken" + \
+        (f" - {lv.get('paid_instead'):g} paid as leave salary" if lv.get("paid_instead") else "")
     if e.joined_on:
-        months = people._months_between(e.joined_on, last)
+        months = people._months_between(e.joined_on, last + timedelta(days=1))   # the last day counts as served
         if months < 12:
             # Art. 29: nothing before six months, 2 days a month after.
             earned = 0.0 if months < 6 else 2.0 * months
             earned += (p.leave_opening or 0.0) if p else 0.0
-            bal = min(bal, earned - (lv.get("taken") or 0.0))
+            bal = min(bal, earned - (lv.get("taken") or 0.0) - (lv.get("paid_instead") or 0.0))
             note = f"under a year: {earned:g} earned (2 days a month after 6 months) - {lv.get('taken', 0):g} taken"
     return max(round(bal, 1), 0.0), note, p
 

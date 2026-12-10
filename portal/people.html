@@ -406,10 +406,11 @@ function signInBox() { if (window.PG_EMBED) { try { parent.postMessage("pg-signi
       <label class="fld"><span>Period (months)</span><input type="number" id="e-leave_months" style="width:100px;" placeholder="group rule"></label>
       <label class="fld"><span>Opening balance (days)</span><input type="number" id="e-leave_opening" style="width:120px;" step="0.5"></label>
       <label class="fld"><span>Balance as at</span><input type="date" id="e-leave_opening_on"></label>
+      <label class="fld"><span>Leave days paid before the app</span><input type="number" id="e-leave_paid_before" style="width:120px;" step="0.5" title="Leave salary paid instead of leave before the app's payroll - e.g. 30 for a year's leave paid in cash"></label>
       <label class="fld lab-only"><span>Ticket every (years)</span><input type="number" id="e-ticket_every_years" style="width:90px;"></label>
       <label class="fld lab-only"><span>Last ticket</span><input type="date" id="e-last_ticket_on"></label>
     </div>
-    <p class="muted">Leave blank to use the rule for the register: labour 60 days per 24 months, everyone else 30 days a year. An opening balance is what he had on the day given, from before the app.</p>
+    <p class="muted">Leave blank to use the rule for the register: labour 60 days per 24 months, everyone else 30 days a year. An opening balance is what he had on the day given, from before the app. Leave days paid before the app: leave salary paid instead of leave before the app's payroll (e.g. 30) - they come off the balance; leave salary paid from now on is entered with its days in the payroll.</p>
     <h4>Housing &amp; transport</h4>
     <div class="row">
       <label class="fld"><span>Accommodation</span><input type="text" id="e-accommodation" style="width:260px;"></label>
@@ -811,11 +812,12 @@ function renderFile() {
         d.notes || "", `<button class="btn btn-gray btn-sm" onclick="openDoc(${d.id})">Edit</button><button class="btn btn-danger btn-sm" onclick="removeDoc(${d.id}, '${esc(d.kind_label)}')">Remove</button>`]), "No documents recorded yet.")
       + `<p class="muted">The same table the app's Documents tracker reads - a renewal recorded here is a renewal there.</p>`;
   else if (P.section === "leave") body = `<div class="grid">
-      ${f("Rule", lv.rule + (pr.leave_days ? " (contract)" : ""))}${f("Counted from", lv.counted_from ? dmy(lv.counted_from) : "")}${f("Accrued to date", `${lv.accrued} days`)}${f("Taken", `${lv.taken} days`)}
+      ${f("Rule", lv.rule + (pr.leave_days ? " (contract)" : ""))}${f("Counted from", lv.counted_from ? dmy(lv.counted_from) : "")}${f("Accrued to date", `${lv.accrued} days`)}${f("Taken", `${lv.taken} days`)}${lv.paid_instead ? f("Paid as leave salary", `${lv.paid_instead} days`) : ""}
       ${f("Balance", `<b>${lv.balance} days</b>`)}${f("Next due", lv.next_due ? `<span>${dmy(lv.next_due)} ${lv.due_state === "due" ? '<span class="pill r">due</span>' : ""}</span>` : "")}${f("Last vacation", lv.last_vacation)}${f("Sick this year", `${lv.sick_this_year} days`)}
       ${p.group !== "labour" ? "" : f("Air ticket", pr.ticket_every_years ? `every ${pr.ticket_every_years} yr${pr.last_ticket_on ? " · last " + dmy(pr.last_ticket_on) : ""}` : "")}${lv.opening ? f("Opening balance", `${lv.opening} days as at ${dmy(pr.leave_opening_on)}`) : ""}</div>
       ${lv.why ? `<p class="muted">${esc(lv.why)}</p>` : ""}
       <div class="sec-h"><span class="lbl">Vacations taken</span></div>` + table(["From", "To", "Days"], lv.vacations.map(v => [dmy(v.from), dmy(v.to), v.days]), "None recorded.")
+      + ((lv.paid_list || []).length ? `<div class="sec-h"><span class="lbl">Leave paid as leave salary (instead of leave)</span></div>` + table(["Salary of", "Days", "Leave salary"], lv.paid_list.map(x => [esc(x.month), x.days, x.amount === null ? "" : money(x.amount)]), "") : "")
       + (p.group !== "labour" ? `<div class="sec-h"><span class="lbl">Absence record (Absence register)</span></div>` + table(["Date(s)", "Type", "Days", "Pay", "Deduction"],
           F.absence.map(a => [`${dmy(a.from)}${a.to && a.to !== a.from ? " - " + dmy(a.to) : ""}${a.half ? " (half)" : ""}`, a.kind_label || a.kind, a.days_total, a.why || a.pay || "", "$" + money(a.cost || 0)]), "Nothing recorded.")
         : `<p class="muted">For labour, the days taken are days marked Leave on the attendance grid, plus annual leave in the leave register below.</p>`)
@@ -889,7 +891,7 @@ function table(head, rows, empty) {
 // ---- Edit -----------------------------------------------------------------
 function openDlg(id) { document.getElementById(id).style.display = "flex"; }
 function closeDlg(id) { document.getElementById(id).style.display = "none"; }
-const PROFILE_FIELDS = ["date_of_birth", "gender", "nationality", "marital_status", "religion", "blood_group", "mobile", "personal_email", "work_email", "uae_address", "home_address", "home_phone", "emergency_name", "emergency_relation", "emergency_phone", "department", "reports_to", "employment_type", "contract_no", "contract_expiry", "mohre_no", "leaving_reason", "rehire", "bank_name", "iloe", "accommodation", "room", "transport", "leave_days", "leave_months", "leave_opening", "leave_opening_on", "ticket_every_years", "last_ticket_on", "notes"];
+const PROFILE_FIELDS = ["date_of_birth", "gender", "nationality", "marital_status", "religion", "blood_group", "mobile", "personal_email", "work_email", "uae_address", "home_address", "home_phone", "emergency_name", "emergency_relation", "emergency_phone", "department", "reports_to", "employment_type", "contract_no", "contract_expiry", "mohre_no", "leaving_reason", "rehire", "bank_name", "iloe", "accommodation", "room", "transport", "leave_days", "leave_months", "leave_opening", "leave_opening_on", "leave_paid_before", "ticket_every_years", "last_ticket_on", "notes"];
 function setVal(id, v) { const el = document.getElementById(id); if (!el) return; if (el.classList.contains("seg")) segSet(el, v); else el.value = v ?? ""; }
 function getVal(id) { const el = document.getElementById(id); return el.classList.contains("seg") ? segGet(el) : el.value; }
 function openEdit() {

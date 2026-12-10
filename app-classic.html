@@ -5621,8 +5621,9 @@ try { if (!sessionStorage.getItem("infinia_token") && localStorage.getItem("infi
                 <label class="hr-field"><span>Addition or deduction</span><select id="hr-item-dir" style="width:170px;" onchange="hrItemDirChanged()">
                   <option value="add">Addition (+)</option><option value="deduct">Deduction (-)</option>
                 </select></label>
-                <label class="hr-field"><span>For</span><select id="hr-item-cat" style="width:210px;"></select></label>
+                <label class="hr-field"><span>For</span><select id="hr-item-cat" style="width:210px;" onchange="hrItemCatChanged()"></select></label>
                 <label class="hr-field"><span>Amount</span><input type="text" inputmode="decimal" id="hr-item-amount" placeholder="e.g. 500.00" style="width:120px;"></label>
+                <label class="hr-field" id="hr-item-days-f" style="display:none;"><span>Leave days paid</span><input type="text" inputmode="decimal" id="hr-item-days" placeholder="e.g. 30" style="width:100px;" title="The leave days this leave salary pays for - they come off the leave balance, so the final settlement does not pay them again"></label>
                 <label class="hr-field"><span>Note (prints as the remark)</span><input type="text" id="hr-item-note" style="width:220px;" placeholder="e.g. SOE Fee 241.50"></label>
                 <button class="btn btn-primary" id="hr-item-save" onclick="saveItem()">Add</button>
                 <button class="btn btn-gray" id="hr-item-cancel" onclick="hrItemReset()" style="display:none;">Cancel</button>
@@ -19319,6 +19320,12 @@ function hrItemDirChanged(keep) {
   sel.innerHTML = Object.entries(HR_CATS[dir]).filter(([k]) => k !== "air_ticket" || keep === "air_ticket")
     .map(([k, v]) => `<option value="${k}">${v}</option>`).join("");
   if (keep) sel.value = keep;
+  hrItemCatChanged();
+}
+// Leave salary: the leave days it pays for - off the leave balance, not paid again at final settlement (10/12/2026)
+function hrItemCatChanged() {
+  const f = document.getElementById("hr-item-days-f");
+  if (f) f.style.display = document.getElementById("hr-item-cat").value === "leave_salary" ? "" : "none";
 }
 
 async function loadItems() {
@@ -19338,7 +19345,7 @@ function renderItems() {
   document.getElementById("hr-items-body").innerHTML = rows.map(r => `
     <tr>
       <td>${escapeHtml(r.emp_no)}</td><td class="txt">${xlink(r.name, `editStaff(${jsq(r.emp_no)})`, "hrpayroll", "Open the staff record")}</td>
-      <td class="txt">${escapeHtml(r.category_label)}${r.from_vacation ? '<span class="sub">from the vacation entry</span>' : ""}</td>
+      <td class="txt">${escapeHtml(r.category_label)}${r.leave_days ? ` - ${r.leave_days} days` : ""}${r.from_vacation ? '<span class="sub">from the vacation entry</span>' : ""}</td>
       <td class="num">${r.direction === "add" ? hrMoney(r.amount) : '<span class="hr-nil">-</span>'}</td>
       <td class="num">${r.direction === "deduct" ? hrMoney(r.amount) : '<span class="hr-nil">-</span>'}</td>
       <td class="txt">${escapeHtml(r.notes)}</td>
@@ -19362,6 +19369,8 @@ function hrItemEdit(id) {
   document.getElementById("hr-item-dir").value = r.direction;
   hrItemDirChanged(r.category);
   document.getElementById("hr-item-amount").value = hrBox(r.amount);
+  document.getElementById("hr-item-days").value = r.leave_days || "";
+  if (r.from_vacation) document.getElementById("hr-item-days-f").style.display = "none";   // its days are the vacation's
   document.getElementById("hr-item-note").value = r.notes || "";
   document.getElementById("hr-item-save").textContent = "Save changes";
   document.getElementById("hr-item-cancel").style.display = "";
@@ -19371,7 +19380,7 @@ function hrItemEdit(id) {
 function hrItemReset() {
   HR_ITEM_EDIT = null;
   document.getElementById("hr-item-form-title").textContent = "Add to or take from a salary";
-  ["hr-item-amount", "hr-item-note"].forEach(id => document.getElementById(id).value = "");
+  ["hr-item-amount", "hr-item-note", "hr-item-days"].forEach(id => document.getElementById(id).value = "");
   document.getElementById("hr-item-save").textContent = "Add";
   document.getElementById("hr-item-cancel").style.display = "none";
 }
@@ -19380,7 +19389,10 @@ async function saveItem() {
   const v = id => document.getElementById(id).value;
   const body = { emp_no: v("hr-item-emp"), month_year: hrCycleName(v("hr-item-month")),
                  direction: v("hr-item-dir"), category: v("hr-item-cat"),
-                 amount: hrNum(v("hr-item-amount")), notes: v("hr-item-note").trim() };
+                 amount: hrNum(v("hr-item-amount")), notes: v("hr-item-note").trim(), leave_days: hrNum(v("hr-item-days")) };
+  if (body.category === "leave_salary" && !(body.leave_days > 0) && !(HR_ITEM_EDIT && (HR_ITEMS.find(x => x.id === HR_ITEM_EDIT) || {}).from_vacation)) {
+    hrMsg("warn", "How many leave days does this leave salary pay for? (e.g. 30) - they come off the leave balance."); return;
+  }
   if (!body.emp_no) { hrMsg("warn", "Choose whose salary it is for."); return; }
   try {
     const was = HR_ITEM_EDIT;

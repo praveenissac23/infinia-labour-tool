@@ -13778,6 +13778,7 @@ def _item_dict(i, e):
             "amount": round(i.amount or 0, 2),
             "on_date": i.on_date.isoformat() if i.on_date else "",
             "notes": dmy_text(i.notes or "", i.on_date or i.month_year), "source": i.source or "",
+            "leave_days": round(i.leave_days or 0, 1),
             "from_vacation": (i.source or "").startswith("leave:")}
 
 
@@ -13824,17 +13825,32 @@ def _item_from_payload(db, payload):
     return e, month, first, direction, cat, amount
 
 
+def _leave_days_of(payload, cat):
+    """Leave salary: how many leave days it pays for (10/12/2026) - required, they come off the leave balance."""
+    if cat != "leave_salary":
+        return 0.0
+    try:
+        d = float(str(payload.get("leave_days") or 0).replace(",", ""))
+    except ValueError:
+        d = 0
+    if d <= 0 or d > 120:
+        raise HTTPException(status_code=400, detail="How many leave days does this leave salary pay for? (e.g. 30) - "
+                                                    "they come off the leave balance, so the final settlement does not pay them again.")
+    return round(d, 1)
+
+
 @app.post("/employees/pay-items")
 def add_pay_item(payload: dict = Body(...), db: Session = Depends(get_db),
                   user: models.User = HR):
     e, month, first, direction, cat, amount = _item_from_payload(db, payload)
+    days = _leave_days_of(payload, cat)
     _guard_months(db, e, [first])
     i = models.PayItem(employee_id=e.id, month_year=month, direction=direction, category=cat,
-                       amount=amount, on_date=_as_date(payload.get("on_date")),
+                       amount=amount, on_date=_as_date(payload.get("on_date")), leave_days=days,
                        notes=(payload.get("notes") or "").strip(), created_by=user.id)
     db.add(i); db.commit(); db.refresh(i)
     log_action(db, user.id, "pay_item_added",
-               f"{e.emp_no} {month} {direction} {cat} {amount:,.2f}")
+               f"{e.emp_no} {month} {direction} {cat} {amount:,.2f}" + (f" ({days:g} leave days)" if days else ""))
     return _item_dict(i, e)
 
 
@@ -13847,8 +13863,10 @@ def edit_pay_item(item_id: int, payload: dict = Body(...), db: Session = Depends
     old_e = db.query(models.Employee).filter(models.Employee.id == i.employee_id).first()
     _guard_months(db, old_e, [datetime.strptime(f"1 {i.month_year}", "%d %B %Y").date()])
     e, month, first, direction, cat, amount = _item_from_payload(db, payload)
+    days = 0.0 if (i.source or "").startswith("leave:") else _leave_days_of(payload, cat)   # a vacation's: its days are taken
     _guard_months(db, e, [first])
     i.employee_id, i.month_year, i.direction, i.category, i.amount = e.id, month, direction, cat, amount
+    i.leave_days = days
     i.on_date = _as_date(payload.get("on_date"))
     i.notes = (payload.get("notes") or "").strip()
     db.commit()
@@ -13879,7 +13897,7 @@ def _auto_remark(items, absent_note, loan, balance=None):
         label = PAY_CATEGORIES.get(i.direction, {}).get(i.category, i.category)
         text = i.notes if (i.notes and not (i.source or "").startswith("leave:")) else label
         if i.category in ("leave_salary", "air_ticket"):
-            text = label
+            text = label + (f" - {i.leave_days:g} days" if i.category == "leave_salary" and i.leave_days else "")
         # The screen shows additions and deductions as one figure, so the
         # remark says what made it up - "Leave salary 7,000.00".
         amt = f"{i.amount:,.2f}"
