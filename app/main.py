@@ -10900,7 +10900,8 @@ def lpo_site_plot(code):
         import re as _re
         ve = _re.search(r"\b((?:VE|WS)\s*-?\s*\d{1,4})\b", " ".join([st.address or "", getattr(st, "name", "") or ""]), _re.I)
         if ve and not _re.search(r"(VE|WS)\s*-?\s*\d", p, _re.I):
-            p = f"{p} ({_re.sub(r'[\s-]', '', ve.group(1)).upper()})"
+            code = _re.sub(r"[\s-]", "", ve.group(1)).upper()
+            p = f"{p} ({code})"
         return p
     from database import SessionLocal
     s = SessionLocal()
