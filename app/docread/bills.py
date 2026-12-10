@@ -824,8 +824,8 @@ def read_subpc(doc, subs=None):
         confs = [_conf(c.var, c, st, derived) for c in cs]
         detail["other_cum"] = {"value": f["other_cum"], "confidence": min(confs), "status": "ok" if min(confs) >= 0.8 else "check",
                                "label": "; ".join(c.label for c in cs)[:120], "where": cs[0].where()}
-        f["other_note"] = "; ".join(f"{re.sub(r'^(less|other deductions?)[:\s-]*', '', c.label, flags=re.I).strip() or 'Deduction'} {c.value:,.2f}"
-                                    for c in cs)[:200]
+        _lead = re.compile(r"^(less|other deductions?)[:\s-]*", re.I)     # outside the f-string: Python 3.11
+        f["other_note"] = "; ".join(f"{_lead.sub('', c.label).strip() or 'Deduction'} {c.value:,.2f}" for c in cs)[:200]
     if f.get("work_cum") is None:
         notes.append("The value of work executed to date was not found - type it from the certificate.")
     for k, dd in detail.items():
