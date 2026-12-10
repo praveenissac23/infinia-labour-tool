@@ -10894,7 +10894,14 @@ def lpo_site_plot(code):
     none in Sites - "3471003 (VE228)" was typed on its order of 28/11 - so 907 & 909 printed 909's plot alone)."""
     st = db_session_site(code)
     if st and (st.plot_no or "").strip():
-        return st.plot_no.strip()
+        p = st.plot_no.strip()
+        # the villa no. with it, as typed on the others ("3471003 (VE228)"): 909's Sites entry has only 3470997,
+        # its address says SOBHA HARTLAND-VE233 -> "3470997 (VE233)" (10/12/2026)
+        import re as _re
+        ve = _re.search(r"\b((?:VE|WS)\s*-?\s*\d{1,4})\b", " ".join([st.address or "", getattr(st, "name", "") or ""]), _re.I)
+        if ve and not _re.search(r"(VE|WS)\s*-?\s*\d", p, _re.I):
+            p = f"{p} ({_re.sub(r'[\s-]', '', ve.group(1)).upper()})"
+        return p
     from database import SessionLocal
     s = SessionLocal()
     try:
@@ -10919,13 +10926,15 @@ def lpo_plot_text(o):
     plots = [(c, p) for c, p in ((c, lpo_site_plot(c)) for c in codes) if p]
     # what the form fills in by itself ("912: 3473253 / 925: 3471006", or one site's plot alone) prints site by site;
     # anything else typed by hand prints as typed
-    auto = (not typed or any(typed == p for _, p in plots)) if len(plots) >= 2 else False
+    base = [(c, p.split(" (")[0]) for c, p in plots]          # the plot no. alone, without "(VE233)"
+    auto = (not typed or any(typed in (p, b) for (_, p), (_, b) in zip(plots, base))) if len(plots) >= 2 else False
     if len(plots) >= 2 and typed and not auto:
         import re as _re
         rest = typed
-        for c, pl in plots:
-            rest = rest.replace(pl, "").replace(c, "")
-        auto = all(pl in typed for _, pl in plots) and not _re.search(r"[A-Za-z0-9]", _re.sub(r"(?i)plot|no\.?|nos", "", rest))
+        for (c, pl), (_, b) in zip(plots, base):
+            rest = rest.replace(pl, "").replace(b, "").replace(c, "")
+        rest = _re.sub(r"\((VE|WS)\s*-?\s*\d+\)", "", rest, flags=_re.I)
+        auto = all(b in typed for _, b in base) and not _re.search(r"[A-Za-z0-9]", _re.sub(r"(?i)plot|no\.?|nos", "", rest))
     if len(plots) < 2 or not auto:
         return typed
     return "\n".join(f"{c} \u2013 {p}" for c, p in plots)      # each site on its own line (Arun, 17/11/2026)
