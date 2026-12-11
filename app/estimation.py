@@ -1535,7 +1535,9 @@ def set_rules(data: dict = Body(...), db: Session = Depends(get_db), user: model
 # ---- the dashboard ------------------------------------------------------------------------
 
 @router.get("/store/est/dash")
-def dashboard(db: Session = Depends(get_db), user: models.User = VIEW):
+def dashboard(db: Session = Depends(get_db), user: models.User = VIEW, month: str = ""):
+    import est_owed
+    month = est_owed.month_of(month)
     rules = _rules(db)
     rows, kpi = [], {"invoices": 0, "at_site": 0, "site_delays": 0, "pc_delays": 0, "preparing": 0, "issued": 0,
                      "with_accounts": 0, "with_accounts_amount": 0.0, "paid": 0}
@@ -1548,7 +1550,10 @@ def dashboard(db: Session = Depends(get_db), user: models.User = VIEW):
         s = dict(b["summary"])
         if user is None or user.role != "admin":
             s.pop("margin", None)                   # the margin is for the admin only (and not on the exports)
+        ow = est_owed.figures(est_owed.ledger(db, p.id), month)    # submitted this month / outstanding (11/12/2026)
         rows.append({"id": p.id, "code": p.code, "name": p.name, "status": p.status, "client": p.client, **s,
+                     "submitted_month": ow["submitted_month"], "submitted_note": ow["submitted_note"],
+                     "outstanding": ow["outstanding"], "owed_rows": ow["owed_rows"],
                      "contract_type": p.contract_type or "", "duration_months": p.duration_months,
                      "subs": len(b["subs"]), "progress": round(100.0 * s["client_work"] / s["revised"], 1) if s["revised"] else 0.0})
         for sb in b["subs"]:
@@ -1588,8 +1593,10 @@ def dashboard(db: Session = Depends(get_db), user: models.User = VIEW):
     tenders = db.query(EstTender).filter(EstTender.status.in_(["Received", "Pricing"])).order_by(EstTender.due).all()
     tot = {k: r2(sum(r[k] for r in rows)) for k in ("contract", "revised", "client_certified", "received", "invoiced", "committed",
                                                      "sub_certified", "sub_paid", "sub_to_pay")}
+    for k in ("submitted_month", "outstanding"):
+        tot[k] = r2(sum(r[k] or 0 for r in rows))
     queue.sort(key=lambda x: (x["pc_due"] or "9999", x["code"]))
-    return {"projects": rows, "totals": tot, "kpi": kpi, "queue": queue[:200], "late": late[:100],
+    return {"projects": rows, "totals": tot, "month": month, "kpi": kpi, "queue": queue[:200], "late": late[:100],
             "matrix": matrix, "final_items": FINAL_ITEMS,
             "tenders": [_plain(x, KINDS["tenders"][2]) for x in tenders], "rules": rules, "today": t.isoformat()}
 
@@ -1597,10 +1604,17 @@ def dashboard(db: Session = Depends(get_db), user: models.User = VIEW):
 # ---- projects -------------------------------------------------------------------------------
 
 @router.get("/store/est/projects/{pid}")
-def get_project(pid: int, db: Session = Depends(get_db), user: models.User = VIEW):
+def get_project(pid: int, db: Session = Depends(get_db), user: models.User = VIEW, month: str = ""):
     p = _project(db, pid)
     _seed_project(db, p, user)
     b = project_bundle(db, p)
+    import est_owed                                  # submitted this month / outstanding, per contract (11/12/2026)
+    led = est_owed.ledger(db, p.id)
+    per = est_owed.by_contract(led, month)
+    empty = est_owed.figures([], month)
+    for k in b["contracts"]:
+        k.update({x: (per.get(k["id"]) or empty)[x] for x in ("submitted_month", "submitted_note", "outstanding", "owed_rows")})
+    b["owed"] = est_owed.figures(led, month)
     if user.role != "admin":                         # the margin (contract less subcontracts) is for the admin only
         b = dict(b, summary={k: v for k, v in b["summary"].items() if k != "margin"})
     return b
@@ -3158,7 +3172,7 @@ def _d(s):
         return s
 
 
-def _export_rows(db, what, p, q, status, sub_id):
+def _export_rows(db, what, p, q, status, sub_id, month=""):
     """The rows behind each Preview / PDF / Excel, with the screen's filters."""
     b = project_bundle(db, p) if p else None
     ql = (q or "").lower()
@@ -3293,11 +3307,16 @@ def _export_rows(db, what, p, q, status, sub_id):
                 rows.append(r)
     elif what == "dash":
         title = "Estimation - all projects"
-        money = ["Contract", "Revised", "Certified (client)", "Received", "Committed", "Sub certified", "Sub paid", "Sub to pay"]
-        d = dashboard(db, None)
+        money = ["Contract", "Revised", "Certified (client)", "Submitted this month", "Outstanding", "Received", "Committed", "Sub certified", "Sub paid", "Sub to pay"]
+        d = dashboard(db, None, month)
+        mo = d["month"]
+        title += f" - submitted in {mo[5:7]}/{mo[:4]}"
         for x in d["projects"]:
             r = {"Project": x["code"], "Name": x["name"], "Client": x["client"], "Status": x["status"], "Contract": x["contract"],
-                 "Revised": x["revised"], "Certified (client)": x["client_certified"], "Received": x["received"],
+                 "Revised": x["revised"], "Certified (client)": x["client_certified"],
+                 "Submitted this month": x["submitted_month"] if x["submitted_month"] is not None else "-",
+                 "Bills submitted": x["submitted_note"], "Outstanding": x["outstanding"] if x["outstanding"] is not None else "-",
+                 "Received": x["received"],
                  "Progress %": x["progress"], "Committed": x["committed"], "Sub certified": x["sub_certified"],
                  "Sub paid": x["sub_paid"], "Sub to pay": x["sub_to_pay"], "Open RFIs": x["open_rfi"], "Overdue": x["overdue"]}
             if keep(r, x["status"]):
@@ -3309,7 +3328,7 @@ def _export_rows(db, what, p, q, status, sub_id):
 
 @router.get("/export/est/{what}")
 def export(what: str, token: str, format: str = "excel", pid: int = 0, q: str = "", status: str = "", sub_id: int = 0,
-           db: Session = Depends(get_db)):
+           month: str = "", db: Session = Depends(get_db)):
     import export_web
     from urllib.parse import urlencode
     u = auth.get_download_user_from_token(token, db)
@@ -3318,12 +3337,12 @@ def export(what: str, token: str, format: str = "excel", pid: int = 0, q: str = 
     p = _project(db, pid) if pid else None
     if what not in ("tenders", "dash") and not p:
         raise HTTPException(400, "Pick a project first.")
-    title, rows, money, totals = _export_rows(db, what, p, q, status, sub_id)
+    title, rows, money, totals = _export_rows(db, what, p, q, status, sub_id, month)
     # A column that is empty or nought on every line only takes room from the others.
     if len(rows) > 0:
         def blank(v):
             return v in (None, "", "-", 0, 0.0, "Nil")
-        keep = [k for k in rows[0] if not all(blank(r.get(k)) for r in rows)]
+        keep = [k for k in rows[0] if k in ("Submitted this month", "Outstanding") or not all(blank(r.get(k)) for r in rows)]
         if keep and len(keep) < len(rows[0]):
             rows = [{k: r[k] for k in keep} for r in rows]
             money = [m for m in money if m in keep]
@@ -3338,7 +3357,7 @@ def export(what: str, token: str, format: str = "excel", pid: int = 0, q: str = 
     if not rows:                                        # a heading over the note, no empty TOTAL line under it
         rows, money, totals = [{"Note": "Nothing to show for these filters"}], [], []
     if format == "preview":
-        url = f"/export/est/{what}?" + urlencode({"token": token, "pid": pid, "q": q, "status": status, "sub_id": sub_id})
+        url = f"/export/est/{what}?" + urlencode({"token": token, "pid": pid, "q": q, "status": status, "sub_id": sub_id, "month": month})
         return M._preview_page(full, sub, rows, url + "&format=pdf", url + "&format=excel", money_cols=money, total_cols=totals)
     safe = re.sub(r"[^\w]+", "_", full)[:60] or "estimation"
     if format == "pdf":

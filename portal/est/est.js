@@ -16,6 +16,21 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 function esc(s) { return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
 function tip(t) { return `<span class="help-i in-label" tabindex="0" data-tip="${esc(t)}">i</span>`; }
+// The month for "Submitted this month" (11/12/2026): picked on the All projects dashboard, followed by each project's
+// dashboard in the same tab; nothing picked = this month (the server works it out in Dubai time).
+function estMonth() { try { return sessionStorage.getItem("est_month") || ""; } catch (e) { return ""; } }
+function MQ(pre = "?") { const m = estMonth(); return m ? `${pre}month=${m}` : ""; }
+function dmyIso(s) { return s ? `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)}` : ""; }
+// The two cells (same look as the other amount columns): the amount with the bill(s) under it small and grey; the
+// outstanding with its breakdown by bill on hover; "-" when there is no submitted bill.
+function subCell(v, note) { return v == null ? '<span class="muted">&ndash;</span>' : money(v, false) + (note ? `<div class="small muted">${esc(note)}</div>` : ""); }
+function owedTitle(rows) { return (rows || []).map(x => `${x.ref} · ${dmyIso(x.submitted) || "no date"} · ${x.status} · ${money(x.amount, false)}`).join("\n"); }
+function owedCell(v, rows, attrs = "") { return v == null ? '<span class="muted">&ndash;</span>' : `<span class="owed" ${attrs} title="${esc(owedTitle(rows))}">${money(v, false)}</span>`; }
+function monthOpts() {
+  const now = new Date(Date.now() + (4 * 60 + new Date().getTimezoneOffset()) * 60000), out = [];
+  for (let i = 0; i < 24; i++) { const d = new Date(now.getFullYear(), now.getMonth() - i, 1); out.push([`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`, d.toLocaleString("en-GB", { month: "long", year: "numeric" })]); }
+  return out;
+}
 function money(v, dash = true) { const n = Number(v || 0); if (!n && dash) return '<span class="muted">-</span>'; return n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 function m0(v) { const n = Number(v || 0); return n.toLocaleString("en-US", { maximumFractionDigits: 0 }); }
 function aed(v) { return money(v, false); }      // full figures, as everywhere else in the app
@@ -372,11 +387,11 @@ async function start() {
   if (VIEW === "pay") { $("#app").classList.remove("hide"); return loadPay(); }      // Accounts: needs only the Bank right
   // The page's own data is asked for at the same time as the lists, not after them.
   let early = null;
-  if (VIEW === "dash") { early = GET("/store/est/dash").catch(() => null); document.body.classList.add("glass"); document.documentElement.classList.remove("glass-pre"); }   // the Estimation dashboard: dark glass
+  if (VIEW === "dash") { early = GET("/store/est/dash" + MQ()).catch(() => null); document.body.classList.add("glass"); document.documentElement.classList.remove("glass-pre"); }   // the Estimation dashboard: dark glass
   else if (VIEW === "projects") {
     let ep = +((location.hash.match(/p(\d+)/) || [])[1] || 0);
     try { ep = ep || +(localStorage.getItem("est_pid") || 0); } catch (e) {}
-    if (ep) early = GET(`/store/est/projects/${ep}`).then(d => { (ST.cache = ST.cache || {})[ep] = d; ST.earlyPid = ep; return d; }).catch(() => null);
+    if (ep) early = GET(`/store/est/projects/${ep}${MQ()}`).then(d => { (ST.cache = ST.cache || {})[ep] = d; ST.earlyPid = ep; return d; }).catch(() => null);
   } else if (VIEW === "tenders") early = GET("/store/est/tenders").catch(() => null);
   ST.early = early;
   try { ST.meta = await GET("/store/est/meta"); } catch (e) { $("#app").innerHTML = `<div class="wrap"><div class="empty">${esc(e.message)}</div></div>`; $("#app").classList.remove("hide"); return; }
@@ -425,15 +440,17 @@ async function loadDash() {
   const app = $("#app");
   if (!ST.dash) app.innerHTML = '<div class="wrap"><div class="empty">Loading...</div></div>';
   const early = ST.early; ST.early = null;
-  try { ST.dash = (early && await early) || await GET("/store/est/dash"); } catch (e) { return fail(e); }
+  try { ST.dash = (early && await early) || await GET("/store/est/dash" + MQ()); } catch (e) { return fail(e); }
   const d = ST.dash, t = d.totals, k = d.kpi, A = v => "AED " + money(v, false);
   const rows = d.projects;
+  const shown = pfSort(rows.filter(pfOk));
+  const fsum = k => r2(shown.reduce((a, r) => a + (r[k] || 0), 0));   // the two new columns' totals follow the filters
   const coll = t.revised ? Math.round(100 * t.received / t.revised) : 0;
   let ret = [];                                   // bills rejected and returned to this login (Prepared by), on top
   try { ret = ((await GET("/notifications")).notifications || []).filter(x => x.returned); } catch (e) {}
   app.innerHTML = `<div class="wrap">
     ${ret.length ? `<div class="card est-ret"><h3>Bills returned to you <span class="muted small">- fix and sign again</span></h3>${ret.map(x => `<button class="est-retrow" data-retp="${x.pid}" data-retb="${x.bill}"><b>${esc(x.title.replace(/^Bill returned to you: /, ""))}</b><span>${esc(x.detail || "")}</span></button>`).join("")}</div>` : ""}
-    <div class="card"><h3>All projects ${tip("Every figure is worked out from the projects - nothing is typed here. Click a project to open its dashboard.")}<span class="spacer"></span>${xpButtons("dash")}</h3>
+    <div class="card"><h3>All projects ${tip("Every figure is worked out from the projects - nothing is typed here. Click a project to open its dashboard.")}<span class="spacer"></span>${xpButtons("dash", { month: d.month })}</h3>
       <div class="kpis">
         ${kpi("Contract value", A(t.revised), rows.length + " projects · " + rows.filter(r => r.status === "Running").length + " running")}
         ${kpi("Certified by client", A(t.client_certified), t.revised ? Math.round(100 * t.client_certified / t.revised) + "% of contract" : "")}
@@ -444,12 +461,13 @@ async function loadDash() {
         ${kpi("PCs being prepared", k.preparing, k.pc_delays ? k.pc_delays + " past due date" : "none late", k.pc_delays ? "red click" : "click", 'data-go="subs.inv"')}
       </div></div>
     <div class="card"><h3>Projects<span class="pfilt"><select id="pf-type" title="Type of contract"><option value="">All contract types</option>${[...new Set(rows.map(r => r.contract_type).filter(Boolean))].sort().map(t => `<option ${ST.pf && ST.pf.type === t ? "selected" : ""}>${esc(t)}</option>`).join("")}<option value="-" ${ST.pf && ST.pf.type === "-" ? "selected" : ""}>Not set</option></select>
-        <select id="pf-dur" title="Project duration">${[["", "Any duration"], ["12", "Up to 12 months"], ["24", "12 - 24 months"], ["99", "Over 24 months"], ["-", "Not set"]].map(([v, l]) => `<option value="${v}" ${ST.pf && ST.pf.dur === v ? "selected" : ""}>${l}</option>`).join("")}</select></span></h3>
-      ${rows.length ? `<div class="tw"><table class="t"><thead><tr><th>Project</th><th>Client</th><th>Status</th><th>Type of contract</th><th class="r">Duration</th><th class="r">Contract</th><th class="r">Certified</th><th>Progress</th><th class="r">Received</th><th class="r">Subcontracts</th><th class="r">Sub to pay</th>${ST.meta.me.admin ? `<th class="r">Margin</th>` : ""}</tr></thead><tbody>
-      ${rows.filter(pfOk).map(r => `<tr class="rowc" data-pid="${r.id}" data-sec="home.dash"><td class="nowrap"><b>${esc(r.code)}</b></td><td>${esc(r.client)}</td><td>${st(r.status)}</td><td>${r.contract_type ? esc(r.contract_type) : '<span class="muted">&ndash;</span>'}</td><td class="r nowrap">${+r.duration_months > 0 ? durTxt(r.duration_months) : '<span class="muted">&ndash;</span>'}</td>
-        <td class="r">${money(r.revised)}</td><td class="r">${money(r.client_certified)}</td><td><div class="bar"><i style="width:${Math.min(100, r.progress)}%"></i></div><span class="small muted">${r.progress}%</span></td>
+        <select id="pf-dur" title="Project duration">${[["", "Any duration"], ["12", "Up to 12 months"], ["24", "12 - 24 months"], ["99", "Over 24 months"], ["-", "Not set"]].map(([v, l]) => `<option value="${v}" ${ST.pf && ST.pf.dur === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+        <select id="pf-month" title="Month for Submitted this month">${monthOpts().map(([v, l]) => `<option value="${v}" ${d.month === v ? "selected" : ""}>${l}</option>`).join("")}</select></span></h3>
+      ${rows.length ? `<div class="tw"><table class="t"><thead><tr><th>Project</th><th>Client</th><th>Status</th><th>Type of contract</th><th class="r">Duration</th><th class="r">Contract</th><th class="r">Certified</th><th class="r" data-sort="submitted_month">Submitted this month</th><th class="r" data-sort="outstanding">Outstanding</th><th>Progress</th><th class="r">Received</th><th class="r">Subcontracts</th><th class="r">Sub to pay</th>${ST.meta.me.admin ? `<th class="r">Margin</th>` : ""}</tr></thead><tbody>
+      ${shown.map(r => `<tr class="rowc" data-pid="${r.id}" data-sec="home.dash"><td class="nowrap"><b>${esc(r.code)}</b></td><td>${esc(r.client)}</td><td>${st(r.status)}</td><td>${r.contract_type ? esc(r.contract_type) : '<span class="muted">&ndash;</span>'}</td><td class="r nowrap">${+r.duration_months > 0 ? durTxt(r.duration_months) : '<span class="muted">&ndash;</span>'}</td>
+        <td class="r">${money(r.revised)}</td><td class="r">${money(r.client_certified)}</td><td class="r">${subCell(r.submitted_month, r.submitted_note)}</td><td class="r">${owedCell(r.outstanding, r.owed_rows, `data-owed="${r.id}"`)}</td><td><div class="bar"><i style="width:${Math.min(100, r.progress)}%"></i></div><span class="small muted">${r.progress}%</span></td>
         <td class="r">${money(r.received)}</td><td class="r">${money(r.committed)}</td><td class="r">${money(r.sub_to_pay)}</td>${ST.meta.me.admin ? `<td class="r ${r.margin < 0 ? "neg" : ""}">${money(r.margin)}</td>` : ""}</tr>`).join("")}
-      <tr class="tot"><td>Total</td><td></td><td></td><td></td><td></td><td class="r">${money(t.revised)}</td><td class="r">${money(t.client_certified)}</td><td></td><td class="r">${money(t.received)}</td><td class="r">${money(t.committed)}</td><td class="r">${money(t.sub_to_pay)}</td>${ST.meta.me.admin ? "<td></td>" : ""}</tr>
+      <tr class="tot"><td>Total</td><td></td><td></td><td></td><td></td><td class="r">${money(t.revised)}</td><td class="r">${money(t.client_certified)}</td><td class="r">${money(fsum("submitted_month"), false)}</td><td class="r">${money(fsum("outstanding"), false)}</td><td></td><td class="r">${money(t.received)}</td><td class="r">${money(t.committed)}</td><td class="r">${money(t.sub_to_pay)}</td>${ST.meta.me.admin ? "<td></td>" : ""}</tr>
       </tbody></table></div>` : `<div class="empty">No projects yet.<br><button class="btn btn-primary" onclick="goProject(0)">Add the first project</button></div>`}
     </div>
     <div class="card"><h3>Subcontractor invoices in hand ${tip("Every invoice not yet paid, oldest PC due date first. Site return is due " + d.rules.site_days + " days after it goes to site; the PC is due " + d.rules.pc_days + " days after the invoice arrives.")}<span class="spacer"></span><span class="small muted">${d.queue.length}</span></h3>
@@ -459,7 +477,10 @@ async function loadDash() {
     </div>
   </div>`;
   $$("[data-pid]", app).forEach(r => r.onclick = () => { const s = (r.dataset.sec || "").split("."); goProject(+r.dataset.pid, s[0], s[1]); });
-  ["#pf-type", "#pf-dur"].forEach(id => { const e = $(id, app); if (e) e.onchange = () => { ST.pf = { type: $("#pf-type", app).value, dur: $("#pf-dur", app).value }; loadDash(); }; });
+  ["#pf-type", "#pf-dur"].forEach(id => { const e = $(id, app); if (e) e.onchange = () => { ST.pf = Object.assign(ST.pf || {}, { type: $("#pf-type", app).value, dur: $("#pf-dur", app).value }); loadDash(); }; });
+  const pm = $("#pf-month", app); if (pm) pm.onchange = () => { try { sessionStorage.setItem("est_month", pm.value); } catch (e) {} ST.dash = null; loadDash(); };
+  $$("th[data-sort]", app).forEach(h => { h.style.cursor = "pointer"; h.onclick = e => { if (e.target.closest(".help-i")) return; const k = h.dataset.sort; ST.pf = Object.assign(ST.pf || {}, { sort: k, desc: ST.pf && ST.pf.sort === k ? !ST.pf.desc : true }); loadDash(); }; });
+  $$("[data-owed]", app).forEach(o => o.onclick = e => { e.stopPropagation(); goProject(+o.dataset.owed, "bills", "ipa"); });
   $$("[data-retp]", app).forEach(r => r.onclick = () => {
     const pid = +r.dataset.retp, bill = +r.dataset.retb;
     if (window.PG_EMBED) { try { parent.postMessage({ est: "go", view: "projects", pid, group: "bills", sec: "ipa", bill }, location.origin); return; } catch (e) {} }
@@ -471,6 +492,11 @@ async function loadDash() {
     const best = Object.entries(n).sort((a, b) => b[1] - a[1])[0];
     if (best) goProject(+best[0], s[0], s[1]); else toast("Nothing waiting there just now");
   });
+}
+// Sorting by the two new columns (11/12/2026): click the heading, again for the other way.
+function pfSort(rows) {
+  const f = ST.pf || {}; if (!f.sort) return rows;
+  return rows.slice().sort((a, b) => ((a[f.sort] ?? -1) - (b[f.sort] ?? -1)) * (f.desc ? -1 : 1));
 }
 // Projects list filter: type of contract, duration band. The totals row stays for all projects.
 function pfOk(r) {
@@ -529,14 +555,14 @@ async function openProject(pid, keep) {
   ST.earlyPid = null;
   if (ST.cache[pid] && !keep) { ST.b = ST.cache[pid]; renderProject(); }
   let fresh;
-  try { fresh = await GET(`/store/est/projects/${pid}`); } catch (e) { return fail(e); }
+  try { fresh = await GET(`/store/est/projects/${pid}${MQ()}`); } catch (e) { return fail(e); }
   if (ST.pid !== pid) return;                       // another project was picked meanwhile
   const changed = !ST.b || JSON.stringify(ST.b) !== JSON.stringify(fresh) || ST.b.project.id !== pid;
   ST.b = fresh; ST.cache[pid] = fresh;
   if (changed || keep) renderProject();
   if (ST.drawer) ST.drawer();
 }
-async function reload() { try { ST.b = await GET(`/store/est/projects/${ST.pid}`); (ST.cache = ST.cache || {})[ST.pid] = ST.b; renderProject(); if (ST.drawer) ST.drawer(); } catch (e) { fail(e); } }
+async function reload() { try { ST.b = await GET(`/store/est/projects/${ST.pid}${MQ()}`); (ST.cache = ST.cache || {})[ST.pid] = ST.b; renderProject(); if (ST.drawer) ST.drawer(); } catch (e) { fail(e); } }
 function newProject() {
   const used = new Set(ST.meta.projects.map(p => p.code));
   const sites = ST.meta.sites.filter(s => !used.has(s.code));
@@ -804,6 +830,7 @@ function homeDash(el) {
   $$("[data-pedit]", el).forEach(a => a.onclick = e => { e.preventDefault(); editProject(); });
   const ca = $("#ctr-add", el); if (ca) ca.onclick = () => contractForm();
   $$("[data-ctr]", el).forEach(r => r.onclick = () => { ctrSet(+r.dataset.ctr); go("bills.ipa"); });
+  $$("[data-owedc]", el).forEach(o => o.onclick = e => { const id = +o.dataset.owedc; if (!id || typeof openBill !== "function") return; e.stopPropagation(); openBill(id, "pay"); });   // the contract's Payments received
   $$("[data-go]", el).forEach(x => x.onclick = () => go(x.dataset.go));
   $$("[data-sub]", el).forEach(r => r.onclick = () => openSub(+r.dataset.sub));
 }
@@ -866,12 +893,13 @@ function contractsCard() {                 // the project dashboard: one line pe
   const ks = CTRS(); if (!ks.length) return "";
   const t = f => r2(ks.reduce((a, k) => a + (k[f] || 0), 0));
   const pc = (a, b) => b ? (Math.round(1000 * a / b) / 10).toFixed(1) + "%" : "-";
+  const ow = ST.b.owed || {};                      // the project total: the same working as its All projects row
   return `<div class="card full"><h3>Contracts with the client<span class="go" id="ctr-add">+ Add contract</span></h3><div class="tw"><table class="t">
-    <thead><tr><th>Contract</th><th>Agreement</th><th class="r">Value</th><th class="r">Variations</th><th class="r">Revised</th><th class="r">Work done (last bill)</th><th class="r">%</th><th class="r">Certified</th><th class="r">Retention held</th><th>Last bill</th></tr></thead><tbody>
+    <thead><tr><th>Contract</th><th>Agreement</th><th class="r">Value</th><th class="r">Variations</th><th class="r">Revised</th><th class="r">Work done (last bill)</th><th class="r">%</th><th class="r">Certified</th><th class="r">Submitted this month</th><th class="r">Outstanding</th><th class="r">Retention held</th><th>Last bill</th></tr></thead><tbody>
     ${ks.map(k => `<tr class="rowc" data-ctr="${k.id}"><td><b>${esc(k.name)}</b></td><td class="small">${esc(k.ref || "")}</td><td class="r">${money(k.value)}</td><td class="r">${money(k.approved_vo)}</td><td class="r"><b>${money(k.revised)}</b></td>
-      <td class="r">${money(k.work_done)}</td><td class="r">${pc(k.work_done, k.revised)}</td><td class="r">${money(k.certified)}</td><td class="r">${money(k.retention)}</td>
+      <td class="r">${money(k.work_done)}</td><td class="r">${pc(k.work_done, k.revised)}</td><td class="r">${money(k.certified)}</td><td class="r">${subCell(k.submitted_month, k.submitted_note)}</td><td class="r">${owedCell(k.outstanding, k.owed_rows, `data-owedc="${(k.owed_rows || []).length ? k.owed_rows[0].latest_id : ""}"`)}</td><td class="r">${money(k.retention)}</td>
       <td class="small">${k.last_bill ? `IPA ${esc(k.last_bill.label)} ${st(k.last_bill.status)}` : '<span class="muted">none yet</span>'}</td></tr>`).join("")}
-    <tr class="tot"><td>Project ${esc(ST.b.project.code)} total</td><td></td><td class="r">${money(t("value"))}</td><td class="r">${money(t("approved_vo"))}</td><td class="r">${money(t("revised"))}</td><td class="r">${money(t("work_done"))}</td><td class="r">${pc(t("work_done"), t("revised"))}</td><td class="r">${money(t("certified"))}</td><td class="r">${money(t("retention"))}</td><td></td></tr>
+    <tr class="tot"><td>Project ${esc(ST.b.project.code)} total</td><td></td><td class="r">${money(t("value"))}</td><td class="r">${money(t("approved_vo"))}</td><td class="r">${money(t("revised"))}</td><td class="r">${money(t("work_done"))}</td><td class="r">${pc(t("work_done"), t("revised"))}</td><td class="r">${money(t("certified"))}</td><td class="r">${ow.submitted_month == null ? '<span class="muted">&ndash;</span>' : money(ow.submitted_month, false)}</td><td class="r">${ow.outstanding == null ? '<span class="muted">&ndash;</span>' : `<span title="${esc(owedTitle(ow.owed_rows))}">${money(ow.outstanding, false)}</span>`}</td><td class="r">${money(t("retention"))}</td><td></td></tr>
     </tbody></table></div></div>`;
 }
 
