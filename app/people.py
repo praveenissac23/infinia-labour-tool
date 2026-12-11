@@ -396,7 +396,10 @@ def leave_state(db, e, p, group, today=None):
         end = e.terminated_on
     # the last day counts as served (10/12/2026): 11/02/2025 to 10/12/2026 is 22 months, as the settlement's
     # "1 yr 10 mo 0 d" says - not 21 (52.5 days instead of 55)
-    served = _months_between(start, end + timedelta(days=1))
+    # - only for a leaver's own last day: a current employee's balance runs to today, not tomorrow (a month would
+    # otherwise come in a day early)
+    left = bool(e.terminated_on and e.terminated_on <= today)
+    served = _months_between(start, end + timedelta(days=1 if left else 0))
     out["accrued"] = round(opening + days * served / months, 1)
 
     # Days taken: the Absence register for anyone paid monthly, the
