@@ -316,7 +316,7 @@ def _pay(db, sid, pc_ids, ago):
     """Mark these certificates paid at their payable amount (after the chain is worked out)."""
     pcs = db.query(E.EstSubPC).filter(E.EstSubPC.sub_id == sid).all()
     s = db.query(E.EstSub).get(sid)
-    calc = {c["id"]: c for c in E.chain(pcs, s.adv_pct, s.ret_pct, s.vat_pct)}
+    calc = {c["id"]: c for c in E.sub_chain(pcs, s)}
     for p in pcs:
         if p.id in pc_ids:
             p.status = "Paid"

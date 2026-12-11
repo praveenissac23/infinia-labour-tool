@@ -1153,7 +1153,7 @@ function openSub(sid) {
     const s = ST.b.subs.find(x => x.id === sid); if (!s) { closeDrawer(); return; }
     const fig = (l, v, cls = "") => `<div class="fig ${cls}"><div class="l">${l}</div><div class="v">${v}</div></div>`;
     drawer(`${esc(s.name)} <span class="muted small">${esc(s.scope)}</span>`, `
-      <div class="tools"><button class="btn btn-primary" id="s-inv">+ Invoice received</button>${s.pcs.some(p => p.pc_type === "Advance") ? "" : `<button class="btn btn-ghost" id="s-adv">+ Advance PC</button>`}<button class="btn btn-plain" id="s-vo">+ Variation</button><button class="btn btn-plain" id="s-edit">Edit subcontract</button><span class="spacer"></span>${xpButtons("subpcs", { pid: ST.pid, sub_id: s.id, name: s.name })}</div>
+      <div class="tools"><button class="btn btn-primary" id="s-inv">+ Invoice received</button>${s.pcs.some(p => p.pc_type === "Advance") ? "" : `<button class="btn btn-ghost" id="s-adv">+ Advance PC</button>`}<button class="btn btn-plain" id="s-vo">+ Variation</button><button class="btn btn-plain" id="s-edit">Edit subcontract</button><span class="spacer"></span>${s.deleted_pcs ? `<button class="btn btn-plain btn-sm" id="s-deleted" title="Certificates deleted from this subcontract - who, when, why, with their PDF">Deleted (${s.deleted_pcs})</button>` : ""}${xpButtons("subpcs", { pid: ST.pid, sub_id: s.id, name: s.name })}</div>
       <div class="strip">
         ${fig("Value", s.remeasure ? '<span style="font-size:15px">Re-measurable</span>' : money(s.value, false))}${fig("Variations", money(s.vo_total, false))}${fig("Revised", money(s.revised, false))}
         ${fig("Work done", money(s.work_done, false) + `<div class="s">${s.remeasure ? "re-measured" : s.done_pct + "%"}</div>`)}${fig("Certified", money(s.certified, false))}${fig("Paid", money(s.paid, false), "green")}
@@ -1164,7 +1164,7 @@ function openSub(sid) {
       ${s.pcs.map(p => `<tr class="rowc" data-pc="${p.id}"><td class="nowrap"><b>PC ${pad(p.seq, 2)}</b>${p.pc_type !== "Interim" ? `<div class="small muted">${esc(p.pc_type)}</div>` : ""}</td><td class="small">${esc(p.inv_ref)}<div class="muted">${dt(p.inv_date || p.received)}</div></td><td class="r">${money(p.inv_amount)}</td>
         <td class="r">${money(p.work_cum)}${p.var ? `<div class="small muted">+ var. ${money(p.var)}</div>` : ""}${p.adv_amount ? `<div class="small muted">adv. ${money(p.adv_amount)}</div>` : ""}</td><td class="r neg">${p.adv_rec_cum ? "-" + money(p.adv_rec_cum) : money(0)}</td><td class="r neg">${p.ret_cum ? "-" + money(p.ret_cum) : money(0)}</td><td class="r neg">${p.other_cum ? "-" + money(p.other_cum) : money(0)}</td><td class="r">${money(p.ret_rel_cum)}</td>
         <td class="r">${money(p.net_cum)}</td><td class="r"><b>${money(p.this, false)}</b></td><td class="r">${money(p.payable, false)}</td><td class="r">${money(p.paid_amount)}</td><td>${st(p.status)}</td>
-        <td class="pcact"><button class="btn btn-plain btn-sm" data-print="${p.id}">Print</button>${p.status !== "Paid" || ST.meta.me.admin ? `<button class="btn btn-ghost btn-sm" data-pcdel="${p.id}" title="Delete this certificate (an invoice entered twice, or by mistake). The later certificates are numbered down.">Delete</button>` : ""}</td></tr>`).join("")}
+        <td class="pcact"><button class="btn btn-plain btn-sm" data-print="${p.id}">Print</button>${pcDelOk(s, p) ? `<button class="btn btn-ghost btn-sm" data-pcdel="${p.id}" title="Delete this certificate - the latest one only, with a reason. It is kept in the deleted list; an admin can bring it back.">Delete</button>` : ""}</td></tr>`).join("")}
       </tbody></table></div>` : `<div class="empty">No certificates yet. Press <b>+ Invoice received</b> when the first invoice comes in.</div>`}</div>
       <div class="card"><h3>Item schedule (Appendix A) ${tip("The agreement's BOQ lines, set up once. Each certificate is then made line by line on the sheet: % done, measured size or quantity to date - the rest is worked out and printed as Appendix A.")}<span class="spacer"></span><button class="btn btn-primary btn-sm" id="s-up" title="The agreement BOQ or any payment certificate (Appendix A / Bill sheets). Every line comes in, checked against the sheet's totals - the file is not stored.">Upload</button><input type="file" id="s-up-f" accept=".xlsx,.xlsm,.pdf,.docx,.jpg,.jpeg,.png" hidden><button class="btn btn-ghost btn-sm" id="s-paste">Paste from Excel</button><button class="btn btn-ghost btn-sm" id="s-items">${s.items ? "Edit schedule" : "Set up"}</button></h3>
         <div class="small muted">${s.items ? `${s.items} lines - certificates are made on the sheet, line by line.` : "None yet - certificates use the quick form (one figure for the work done). Upload the agreement BOQ or a payment certificate Excel to certify line by line."}</div></div>
@@ -1177,18 +1177,17 @@ function openSub(sid) {
         hint: s.adv_pct ? `${s.adv_pct}% of ${money(s.value, false)} - change it if the agreement says another figure` : "No advance % on the subcontract: type the amount",
         quick: [[`${s.adv_pct || 10}%`, el => el.value = r2(s.value * (s.adv_pct || 10) / 100)]] },
       { k: "inv_ref", label: "Invoice / request ref.", value: "Advance" }],
-      async v => { await POST("/store/est/subpcs", { sub_id: s.id, pc_type: "Advance", adv_amount: v.adv_amount, inv_ref: v.inv_ref }); await reload(); toast("Advance certificate made - recovered from the next certificates"); });
+      async v => { await POST("/store/est/subpcs", { sub_id: s.id, pc_type: "Advance", adv_amount: v.adv_amount, inv_ref: v.inv_ref }); await reload(); toast(s.adv_nonrec ? "Advance certificate made - not recovered: part of the payment terms" : "Advance certificate made - recovered from the next certificates"); });
     $("#s-vo").onclick = () => voSubForm(s);
     $("#s-edit").onclick = () => subForm(s);
     $$("[data-pc]").forEach(r => r.onclick = e => { if (e.target.closest("[data-print],[data-pcdel]")) return; openCert(s.id, +r.dataset.pc); });
-    // Remove a certificate: pressed twice (the button asks once), never a browser box.
+    // Delete a certificate: the contracts manager (or an admin), the latest one only, with a reason (11/12/2026)
     $$("[data-pcdel]").forEach(b => b.onclick = async e => {
       e.stopPropagation();
       const p = s.pcs.find(x => x.id === +b.dataset.pcdel);
-      if (!(await confirmDelete(`Delete PC ${pad(p.seq, 2)} of ${s.name}?`, `Invoice ${esc(p.inv_ref || "-")} · AED ${money(p.payable, false)}. The later certificates are numbered down.`))) return;
-      try { await DEL(`/store/est/subpcs/${p.id}`); await reload(); toast(`PC ${pad(p.seq, 2)} removed (${p.inv_ref || "no invoice no."})`); }
-      catch (er) { fail(er); }
+      if (await pcDelete(s, p)) await reload();
     });
+    const dl = $("#s-deleted"); if (dl) dl.onclick = () => pcDeletedList(s);
     $("#s-items").onclick = () => scheduleEditor(s.id);
     $("#s-paste").onclick = () => pasteItems(s.id, s, () => reload());
     const sf = $("#s-up-f"); $("#s-up").onclick = () => sf.click();
@@ -1296,9 +1295,57 @@ function certifyForm(sid, pcid) {
     if (p.status === "At site" && Number(v.work_cum || 0) > 0) await POST(`/store/est/subpcs/${p.id}/step`, { step: "Certified" }).catch(() => {});
     await reload(); toast("Certificate saved");
   }, { wide: true, live, top: '<div class="calc" id="calc" style="margin:0 0 12px"></div>', save: locked ? "Locked - paid" : "Save certificate",
-       extra: `<button class="btn btn-plain" id="m-sheet" title="Line by line from the item schedule, deductions with their details, the subcontractor's bill and the sign-off">Full sheet</button><button class="btn btn-plain" id="m-print">Print PC</button>`,
-       del: p.status !== "Paid" ? async () => { await DEL(`/store/est/subpcs/${p.id}`); reload(); toast("Removed"); } : null,
-       after: () => { $("#m-print").onclick = () => exportGo("preview", "pc", { id: p.id }); $("#m-sheet").onclick = async () => { if (await closeModal()) pcSheet(p.id); }; if (locked) $("#m-save").disabled = true; } });
+       extra: (pcDelOk(s, p) ? `<button class="btn btn-ghost left" id="m-pcdel" title="Delete this certificate (the latest one) - with a reason; kept in the deleted list">Delete</button>` : "") + `<button class="btn btn-plain" id="m-sheet" title="Line by line from the item schedule, deductions with their details, the subcontractor's bill and the sign-off">Full sheet</button><button class="btn btn-plain" id="m-print">Print PC</button>`,
+       after: () => { const md = $("#m-pcdel"); if (md) md.onclick = async () => { if (await pcDelete(s, p)) { guardOff("modal"); closeModal(true); await reload(); } };
+         $("#m-print").onclick = () => exportGo("preview", "pc", { id: p.id }); $("#m-sheet").onclick = async () => { if (await closeModal()) pcSheet(p.id); }; if (locked) $("#m-save").disabled = true; } });
+}
+
+// ---------------- Delete a payment certificate (11/12/2026) ----------------
+// Only the contracts manager or an admin sees Delete, and only on the latest certificate of the subcontract, so
+// "Previously certified" stays right. A reason is required; a paid one asks again. Kept in the deleted list with
+// its PDF; an admin can bring it back while no newer certificate has been made.
+function pcDelOk(s, p) {
+  if (!ST.meta.me.pc_delete || !p) return false;
+  const top = (s.pcs || []).reduce((a, x) => (x.seq || 0) > (a.seq || 0) || ((x.seq || 0) === (a.seq || 0) && x.id > a.id) ? x : a, s.pcs[0] || {});
+  return top.id === p.id;
+}
+async function pcDelete(s, p) {
+  const name = `PC ${pad(p.seq, 2)}${p.ref ? ` (${p.ref})` : ""}`;
+  let reason = "";
+  for (;;) {
+    const ok = await confirmDelete(`Delete ${name}?`, `${esc(s.name)} · AED ${money(p.payable, false)}
+      <textarea id="cfm-reason" rows="3" style="width:100%;margin-top:10px" placeholder="Reason for deleting it (required)">${esc(reason)}</textarea>`,
+      "Delete", "This can't be undone by others. It is kept in the deleted list, with its PDF.");
+    if (!ok) return false;
+    reason = (($("#cfm-reason") || {}).value || "").trim();
+    if (reason) break;
+    toast("Give the reason for deleting it", { err: true });
+  }
+  try { await POST(`/store/est/subpcs/${p.id}/delete`, { reason }); }
+  catch (e) {
+    if (e.status === 409 && e.data && e.data.detail && e.data.detail.paid) {
+      if (!(await confirmDelete(e.data.detail.msg, esc(name), "Delete anyway", "It is kept in the deleted list."))) return false;
+      try { await POST(`/store/est/subpcs/${p.id}/delete`, { reason, paid_ok: true }); } catch (e2) { fail(e2); return false; }
+    } else { fail(e); return false; }
+  }
+  toast(`${name} deleted - kept in the deleted list`);
+  return true;
+}
+async function pcDeletedList(s) {
+  let rows = [];
+  try { rows = await GET(`/store/est/subs/${s.id}/deleted`); } catch (e) { return fail(e); }
+  const body = rows.length ? `<div class="tw"><table class="t"><thead><tr><th>PC</th><th>Reference</th><th class="r">Payable</th><th>Status then</th><th>Deleted by</th><th>On</th><th>Reason</th><th></th></tr></thead><tbody>
+    ${rows.map(r => `<tr><td class="nowrap"><b>PC ${pad(r.seq, 2)}</b></td><td class="small">${esc(r.ref)}</td><td class="r">${money(r.payable, false)}</td><td>${esc(r.status)}</td><td>${esc(r.by)}</td><td class="nowrap">${esc(r.at)}</td><td class="small">${esc(r.reason)}</td>
+      <td class="nowrap"><button class="btn btn-plain btn-sm" data-dpdf="${r.id}">PDF</button>${r.restored ? `<span class="small muted"> brought back by ${esc(r.restored_by)}</span>` : r.can_restore ? ` <button class="btn btn-ghost btn-sm" data-drest="${r.id}">Restore</button>` : ""}</td></tr>`).join("")}</tbody></table></div>`
+    : `<div class="empty">No certificate has been deleted from this subcontract.</div>`;
+  modal(`Deleted certificates - ${s.name}`, [{ type: "html", k: "x", html: body }], async () => {}, { wide: true, save: "-",
+    after: () => {
+      $$("[data-dpdf]").forEach(b => b.onclick = async () => {
+        try { const r = await fetch(`/store/est/deleted-pcs/${b.dataset.dpdf}/pdf`, { headers: { Authorization: "Bearer " + TOKEN } }); if (!r.ok) throw new Error("No PDF kept for that certificate.");
+          window.open(URL.createObjectURL(await r.blob()), "_blank"); } catch (e) { fail(e); } });
+      $$("[data-drest]").forEach(b => b.onclick = async () => {
+        try { await POST(`/store/est/deleted-pcs/${b.dataset.drest}/restore`); guardOff("modal"); closeModal(true); await reload(); toast("Certificate brought back"); } catch (e) { fail(e); } });
+    } });
 }
 
 // ---------------- Subcontractors > invoice tracker ----------------

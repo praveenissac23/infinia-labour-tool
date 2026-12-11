@@ -36,6 +36,7 @@ db.commit()
 def login(u, p):
     return {"Authorization": "Bearer " + c.post("/auth/login", data={"username": u, "password": p}).json()["access_token"]}
 QS, ACC, MGR = login("pc_qs", "qs1234567"), login("pc_acc", "acc123456"), login("pc_mgr", "mgr123456")
+ADM = {"Authorization": "Bearer " + c.post("/auth/login", data={"username": "admin", "password": "changeme123"}).json()["access_token"]}
 def post(path, body, h=QS):
     r = c.post(path, json=body, headers=h); assert r.status_code == 200, (path, r.status_code, r.text); return r.json()
 def put(path, body, h=QS):
@@ -165,7 +166,7 @@ ck("913: net 34,202.00, VAT 1,710.10, total 35,912.10 (the paper copy rounded it
 pc6 = post("/store/est/subpcs", {"sub_id": s913, "inv_ref": "1GB/586"})["id"]
 sh6 = c.get(f"/store/est/subpcs/{pc6}/sheet", headers=QS).json()
 ck("913 PC06: the deductions count again (to date) without retyping", eq(sh6["pc"]["other_cum"], 14151) and len(sh6["deds"]) == 11 and not any(d["mine"] for d in sh6["deds"]), sh6["pc"]["other_cum"])
-c.delete(f"/store/est/subpcs/{pc6}", headers=QS)
+c.post(f"/store/est/subpcs/{pc6}/delete", json={"reason": "made to check the deductions"}, headers=ADM)
 
 # ============ 915 Manpower PC12 ============
 P = project("915")
@@ -254,7 +255,7 @@ sh = c.get(f"/store/est/subpcs/{pc13}/sheet", headers=QS).json()
 ck("PC13 starts from PC12's quantities", eq(sh["pc"]["work_cum"], 104037.5), sh["pc"]["work_cum"])
 db.expire_all()
 ck("PC12 (paid) kept its figures", eq(db.query(E.EstSubPC).get(pc12).work_cum, 104037.5))
-c.delete(f"/store/est/subpcs/{pc13}", headers=QS)
+c.post(f"/store/est/subpcs/{pc13}/delete", json={"reason": "made to check the quantities"}, headers=ADM)
 ck("removing a certificate removes its lines", db.query(S.EstPCLine).filter_by(pc_id=pc13).count() == 0)
 
 print(f"\n{len(fails)} FAILED: {fails}" if fails else "\nALL PASS")

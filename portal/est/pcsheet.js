@@ -354,8 +354,10 @@ async function pcSheet(pcid) {
     if (!undo && !locked && !(await save(false))) return;
     try { d = await POST(`/store/est/subpcs/${pcid}/sign`, { role, undo }); init(); draw(); guardBase("big"); toast(role === "sendmd" ? (undo ? "Taken back from the MD" : "Sent to the Managing Director") : undo ? "Signature taken off" : role === "rev" ? "Verified - now Send to MD" : "Signed"); } catch (e) { fail(e); }
   };
+  const sb = ((ST.b && ST.b.subs) || []).find(x => x.id === d.pc.sub_id), sp = sb && (sb.pcs || []).find(x => x.id === pcid);   // for Delete
   big(`PC ${pad(d.pc.seq, 2)} - ${esc(s.name)} <span class="muted small">${esc(s.scope)} · ${esc(d.project.code)}</span>`, "", () => reload(), "est.sheet");
-  $("#b-tools").innerHTML = `${d.items.length ? `<button class="btn btn-ghost" id="sh-items">Item schedule</button>` : ""}<button class="btn btn-ghost" id="sh-prev">Preview</button><button class="btn btn-ghost" id="sh-pdf">Export PDF</button>`;
+  $("#b-tools").innerHTML = `${d.items.length ? `<button class="btn btn-ghost" id="sh-items">Item schedule</button>` : ""}<button class="btn btn-ghost" id="sh-prev">Preview</button><button class="btn btn-ghost" id="sh-pdf">Export PDF</button>${typeof pcDelOk === "function" && sb && pcDelOk(sb, sp) ? `<button class="btn btn-ghost" id="sh-del" title="Delete this certificate (the latest one) - with a reason; kept in the deleted list">Delete</button>` : ""}`;
+  const shd = $("#sh-del"); if (shd) shd.onclick = async () => { if (await pcDelete(sb, sp)) { guardOff("big"); closeBig(null); await reload(); } };
   bigSave(`<span class="sb-tot" id="sb-tot"></span>` + (locked ? "" : ["Received", "At site"].includes(d.pc.status) ? `<button class="btn btn-ghost" id="sh-save">Save</button><button class="btn btn-primary" id="sh-cert">Save &amp; certify</button>` : `<button class="btn btn-primary" id="sh-save">Save</button>`));
   const sv = $("#sh-save"); if (sv) sv.onclick = () => save(false);
   const ce = $("#sh-cert"); if (ce) ce.onclick = () => save(true);

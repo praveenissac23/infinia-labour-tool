@@ -529,7 +529,7 @@ def sheet(db, pc, user=None):
     seq_of = {x.id: x.seq for x in pcs}
     deds = [d for d in db.query(EstPCDeduct).filter(EstPCDeduct.sub_id == s.id).all() if (seq_of.get(d.pc_id) or 0) <= (pc.seq or 0)]
     vos = db.query(E.EstSubVO).filter(E.EstSubVO.sub_id == s.id).all()
-    calc = {c["id"]: c for c in E.chain(pcs, s.adv_pct, s.ret_pct, s.vat_pct)}
+    calc = {c["id"]: c for c in E.sub_chain(pcs, s)}
     ln_out = lambda it, ln: None if ln is None else {"pct": ln.pct or 0, "qty": ln.qty or 0, "claimed_qty": ln.claimed_qty or 0, "w": ln.w or 0,
                                                        "h": ln.h or 0, "deduct": ln.deduct or 0, "remark": ln.remark or "", "amount": line_amount(it, ln)}
     sup = db.query(models.Supplier).get(s.supplier_id) if s.supplier_id else None
@@ -775,7 +775,8 @@ def terms_with_values(text, adv_pct, adv_amt, ret_pct, ret_amt, ret_rel=0.0):
     return out
 
 
-def cover_page(s, pc, p, pm, sh, work, var, total_exec, adv_paid, adv_before, rest, prev_net, cats, deds, typed_other, mos, c, n_adv_prev):
+def cover_page(s, pc, p, pm, sh, work, var, total_exec, adv_paid, adv_before, rest, prev_net, cats, deds, typed_other, mos, c, n_adv_prev,
+               earlier=None):
     """The certificate page as Praveen set it out (20 Nov 2026): the details in ruled tables, then one payment
     summary - numbered lines, the basis of each, the amount - additions shaded green, deductions red. A line that is
     nothing (deductions, variations, material on site, an advance on this certificate) is left off; the numbers
@@ -788,11 +789,18 @@ def cover_page(s, pc, p, pm, sh, work, var, total_exec, adv_paid, adv_before, re
         rows.append(("add", "Add: Approved variations executed to date", "Appendix A", var))
     if mos:
         rows.append(("add", "Add: Material on site", "", mos))
+    nonrec = E.sub_rec_rule(s)["mode"] == "none"   # the advance is not recovered: a payment milestone (11/12/2026)
     adv_now = r2(adv_paid - adv_before)            # the advance certified on this certificate (its own advance amount)
+    if nonrec:                                     # the advance counts only while the work has not reached it
+        adv_now = r2(max(0.0, adv_paid - (work + var + (mos or 0))))
     if adv_now:
-        rows.append(("add", "Add: Advance payment", f"{_pc(s.adv_pct)} of contract value" if s.adv_pct else "", adv_now))
+        rows.append(("add", "Add: Advance payment", (f"{_pc(s.adv_pct)} of contract value" if s.adv_pct else "")
+                     if not nonrec or not adv_before else "Advance not yet covered by the work done", adv_now))
     rec = r2(pc.adv_rec_cum or 0)
-    if rec:
+    if nonrec:
+        if adv_paid and not adv_now:
+            rows.append(("less", "Less: Advance payment recovery", "Not recovered - advance is part of payment terms", 0.0))
+    elif rec:
         lab = _rec_label(s, pc)
         rows.append(("less", "Less: Advance payment recovery", (f"{lab} of work executed" if lab not in ("%", "0%") else "") or "Recovered to date", -rec))
     ret, rel = r2(pc.ret_cum or 0), r2(pc.ret_rel_cum or 0)
@@ -814,7 +822,16 @@ def cover_page(s, pc, p, pm, sh, work, var, total_exec, adv_paid, adv_before, re
     rows.append(("sub", "Net value certified to date", " ".join(parts), netc))
     nv = len(rows)
     prev_paid = r2(prev_net - adv_before)          # the earlier certificates without the advance (the advance is in line 1's group above)
-    if rest:
+    if nonrec:                                     # not recovered: every earlier certificate, the advance PC too
+        prev_paid = r2(prev_net)
+        ea = [x for x in (earlier or []) if x[2]]
+        if not ea:
+            pb = "None before this one" if not prev_net else "Appendix B"
+        elif len(ea) <= 4:
+            pb = " + ".join(f"PC {sq:02d}{' Advance' if adv else ''} {_m(a, False)}" for sq, adv, a in ea)
+        else:
+            pb = " + ".join(f"PC {sq:02d}{' Advance' if adv else ''} {_m(a, False)}" for sq, adv, a in ea[:2]) + f" + PC {ea[2][0]:02d} to PC {ea[-1][0]:02d} (Appendix B)"
+    elif rest:
         lo, hi = rest[0].seq or 0, rest[-1].seq or 0
         pb = (f"IPC-{lo:02d}" if lo == hi else f"IPC-{lo:02d} to IPC-{hi:02d}") + (" excl. advance" if adv_before else "") + " (Appendix B)"
     else:
@@ -845,7 +862,7 @@ def cover_page(s, pc, p, pm, sh, work, var, total_exec, adv_paid, adv_before, re
     adv_amt = r2((s.adv_pct or 0) * cv / 100) if cv else adv_paid
     terms = terms_with_values(s.pay_terms or "", s.adv_pct or 0, adv_amt or adv_paid, s.ret_pct or 0, ret, rel)
     return {"project": p.name or "", "grid": grid, "contract": contract, "terms": terms, "remarks": pc.remarks or "Nil",
-            "rows": rows, "prev_certified": prev_paid, "adv_before": r2(adv_before), "prev_line": npp}
+            "rows": rows, "prev_certified": prev_paid, "adv_before": 0.0 if nonrec else r2(adv_before), "prev_line": npp}
 
 
 def build_doc(db, pc):
@@ -911,7 +928,8 @@ def build_doc(db, pc):
     except ValueError:
         inv_lines = []
     cover = cover_page(s, pc, p, _pm, sh, work, var, total_exec, adv_paid, r2(adv_paid - (pc.adv_amount or 0)), rest, r2(c["prev_net"]), cats, deds, typed_other,
-                       r2(pc.mos_cum), c, sum(1 for x in prev if x.pc_type == "Advance"))
+                       r2(pc.mos_cum), c, sum(1 for x in prev if x.pc_type == "Advance"),
+                       earlier=[((x.seq or 0), x.pc_type == "Advance", r2(calc[x.id]["this"])) for x in prev])
     return {
         "cover": cover,
         "ref": _pc_ref(p, s, pc), "title": "PAYMENT CERTIFICATE", "kind": pc.pc_type or "Interim",

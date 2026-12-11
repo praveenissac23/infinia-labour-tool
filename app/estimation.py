@@ -37,8 +37,8 @@ from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
-from sqlalchemy import Boolean, Column, Date, DateTime, Float, Integer, String, Text, func
-from sqlalchemy.orm import Session
+from sqlalchemy import Boolean, Column, Date, DateTime, Float, Integer, LargeBinary, String, Text, func
+from sqlalchemy.orm import Session, deferred
 
 import auth
 import main as M
@@ -168,6 +168,25 @@ class EstSubVO(Base):
     title = Column(String, default="")
     amount = Column(Float, default=0.0)
     locals().update(_audit())
+
+
+class EstPCBin(Base):
+    """A subcontractor certificate deleted by the contracts manager (11/12/2026): kept with its PDF, the reason, who
+    and when - an admin can bring it back while no newer certificate has been made on the subcontract."""
+    __tablename__ = "est_pc_bin"
+    id = Column(Integer, primary_key=True)
+    sub_id = Column(Integer, nullable=False, index=True)
+    seq = Column(Integer, default=0)
+    ref = Column(String, default="")
+    payable = Column(Float, default=0.0)
+    status = Column(String, default="")
+    snapshot = Column(Text, default="")         # the certificate, its lines and deductions, as they were
+    pdf = deferred(Column(LargeBinary, nullable=True))
+    reason = Column(Text, default="")
+    deleted_by = Column(String, default="")
+    deleted_at = Column(DateTime(timezone=True), server_default=func.now())
+    restored_by = Column(String, default="")
+    restored_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class EstSubPC(Base):
@@ -416,7 +435,7 @@ class EstFile(Base):
     locals().update(_audit())
 
 
-TABLES = [EstProject, EstContract, EstSub, EstSubVO, EstSubPC, EstClientPC, EstVariation, EstBoq, EstLog, EstFinal, EstTender, EstFile]
+TABLES = [EstProject, EstContract, EstSub, EstSubVO, EstSubPC, EstPCBin, EstClientPC, EstVariation, EstBoq, EstLog, EstFinal, EstTender, EstFile]
 
 
 def create_tables(engine):
@@ -648,6 +667,28 @@ def _rules(db):
 def _same(user, name):
     import est_bills
     return bool(name) and (est_bills.same_person(user.full_name or "", name) or est_bills.same_person(user.username or "", name))
+
+
+def pc_deleter(db, user, rules=None, perms=None):
+    """Who may delete a payment certificate (11/12/2026): an admin, or the contracts manager - the login named as
+    contracts manager in the certificate rules, or one given the "Contracts Manager" access role. Nobody else."""
+    if user is None:
+        return False
+    if user.role == "admin":
+        return True
+    perms = set(perms if perms is not None else M.effective_permissions(user))
+    if RIGHT not in perms:
+        return False
+    rules = rules if rules is not None else _rules(db)
+    cms = [x.strip() for x in (rules.get("pc_cm") or "").split(",") if x.strip()]
+    if any(_same(user, n) for n in cms):
+        return True
+    rid = getattr(user, "access_role_id", None)
+    if rid:
+        r = db.query(models.AccessRole).get(rid)
+        if r and "contracts manager" in (r.name or "").lower():
+            return True
+    return False
 
 
 def pc_roles(user, rules, perms=None):
@@ -964,13 +1005,14 @@ def _auto_fill(pc, prev_adv_paid, adv_pct, ret_pct, work_key, base=0.0, rec_pct=
     var = getattr(pc, "var_cum", 0) or 0         # advance is recovered on the contract work; retention is held on work + variations
     adv_paid = prev_adv_paid + (pc.adv_amount or 0)
     rule = rec_pct if isinstance(rec_pct, dict) else None
-    if rule and rule["mode"] == "manual":
+    if rule and rule["mode"] == "none":
+        pc.adv_rec_cum = 0.0                      # not recovered: the advance is a payment milestone already paid -
+                                                  # never taken back, even if a figure was typed (11/12/2026)
+    elif rule and rule["mode"] == "manual":
         pass                                      # typed on each certificate: left as typed
     elif pc.adv_auto:
         if rule and (pc.seq or 1) < rule["from"]:
             pc.adv_rec_cum = r2(getattr(pc, "_prev_rec", 0) or 0)   # recovery has not started yet: nothing more taken back
-        elif rule and rule["mode"] == "none":
-            pc.adv_rec_cum = 0.0                  # the advance is not recovered on this subcontract
         else:
             pct = (rule["pct"] if rule else adv_pct) or (100.0 * adv_paid / base if base else 0)
             pc.adv_rec_cum = r2(min(adv_paid, work * pct / 100.0)) if pct else r2(min(adv_paid, pc.adv_rec_cum or 0))
@@ -978,10 +1020,15 @@ def _auto_fill(pc, prev_adv_paid, adv_pct, ret_pct, work_key, base=0.0, rec_pct=
         pc.ret_cum = r2((work + var) * (ret_pct or 0) / 100.0)
 
 
-def chain(pcs, adv_pct, ret_pct, vat_pct, work_key="work_cum", fill=False, base=0.0, rec_pct=None):
+def chain(pcs, adv_pct, ret_pct, vat_pct, work_key="work_cum", fill=False, base=0.0, rec_pct=None, nonrec=False):
     """Walk a subcontract's (or a project's) certificates in order and work out
     what each one certifies. With fill=True the automatic figures are set
-    on the rows themselves (before saving)."""
+    on the rows themselves (before saving).
+    nonrec - the advance is NOT recovered (11/12/2026): it is a payment milestone already paid, part of the
+    payment terms. The work done to date is what is certified; the advance only counts while the work has not yet
+    reached it (the advance PC itself). The advance PC stays in "previously certified", so it is never paid twice:
+    40,000 LPO, PC 01 advance 10,000; PC 02 at 50% work: certified 20,000 - previously 10,000 = 10,000 due."""
+    nonrec = nonrec or (isinstance(rec_pct, dict) and rec_pct.get("mode") == "none")
     out, prev_net, adv_paid = [], 0.0, 0.0
     rows = sorted(pcs, key=lambda p: (p.seq or 0, p.id or 0))
     # Certificates up to the last paid one are history: a paid PC's amount depends on them all.
@@ -996,7 +1043,10 @@ def chain(pcs, adv_pct, ret_pct, vat_pct, work_key="work_cum", fill=False, base=
         work = r2(getattr(pc, work_key))
         var = r2(getattr(pc, "var_cum", 0) or 0)
         gross = r2(work + var + (pc.mos_cum or 0))
-        net = r2(gross + adv_paid - (pc.adv_rec_cum or 0) - (pc.ret_cum or 0) + (pc.ret_rel_cum or 0) - (pc.other_cum or 0))
+        if nonrec:
+            net = r2(gross + max(0.0, adv_paid - gross) - (pc.ret_cum or 0) + (pc.ret_rel_cum or 0) - (pc.other_cum or 0))
+        else:
+            net = r2(gross + adv_paid - (pc.adv_rec_cum or 0) - (pc.ret_cum or 0) + (pc.ret_rel_cum or 0) - (pc.other_cum or 0))
         this = r2(net - prev_net)
         vat = r2(this * (vat_pct or 0) / 100.0)
         out.append({"id": pc.id, "work": work, "var": var, "gross": gross, "adv_paid_cum": adv_paid, "net_cum": net, "prev_net": r2(prev_net),
@@ -1005,9 +1055,23 @@ def chain(pcs, adv_pct, ret_pct, vat_pct, work_key="work_cum", fill=False, base=
     return out
 
 
+def sub_chain(pcs, s, **kw):
+    """A subcontract's certificates worked out with its own advance rule (non-recoverable or not)."""
+    return chain(pcs, s.adv_pct, s.ret_pct, s.vat_pct, nonrec=sub_rec_rule(s)["mode"] == "none", **kw)
+
+
+def _ref_of(db, s, pc):
+    """The certificate's reference as printed (IC/909-PC02-Steel/26)."""
+    try:
+        import est_pcsheet
+        return est_pcsheet._pc_ref(db.get(EstProject, s.project_id), s, pc)
+    except Exception:
+        return ""
+
+
 def _sub_bundle(db, s, vos, pcs, rules):
     revised = sub_revised(s, vos)
-    calc = {c["id"]: c for c in chain(pcs, s.adv_pct, s.ret_pct, s.vat_pct)}
+    calc = {c["id"]: c for c in sub_chain(pcs, s)}
     pc_list = []
     t = today()
     for p in sorted(pcs, key=lambda p: (p.seq or 0, p.id)):
@@ -1017,6 +1081,7 @@ def _sub_bundle(db, s, vos, pcs, rules):
         pc_due = p.received + timedelta(days=rules["pc_days"]) if p.received else None
         d["site_due"] = _iso(site_due)
         d["pc_due"] = _iso(pc_due)
+        d["ref"] = _ref_of(db, s, p)
         d["site_delay"] = max(0, ((p.site_back or t) - site_due).days) if site_due and p.to_site else 0
         d["pc_delay"] = max(0, ((p.issued or t) - pc_due).days) if pc_due else 0
         d["sub_id"] = s.id
@@ -1043,7 +1108,9 @@ def _sub_bundle(db, s, vos, pcs, rules):
         "payable_total": r2(certified + vat_certified),
         "to_pay": r2(certified + vat_certified - paid), "balance": r2(revised - last_work),
         "done_pct": None if remeasure else (round(100.0 * last_work / revised, 1) if revised else 0.0), "remeasure": remeasure,
-        "adv_paid": adv_paid, "adv_rec": r2(last.adv_rec_cum if last else 0), "adv_left": r2(adv_paid - (last.adv_rec_cum if last else 0)),
+        "adv_paid": adv_paid, "adv_rec": r2(last.adv_rec_cum if last else 0), "adv_left": (r2(max(0.0, adv_paid - last_work)) if sub_rec_rule(s)["mode"] == "none"
+                     else r2(adv_paid - (last.adv_rec_cum if last else 0))),   # not recovered: the advance the work has not reached yet
+        "adv_nonrec": sub_rec_rule(s)["mode"] == "none", "deleted_pcs": db.query(EstPCBin).filter(EstPCBin.sub_id == s.id, EstPCBin.restored_at.is_(None)).count(),
         "ret_held": r2(last.ret_cum if last else 0), "ret_released": r2(last.ret_rel_cum if last else 0),
         "ret_left": r2((last.ret_cum if last else 0) - (last.ret_rel_cum if last else 0)),
         "other": r2(last.other_cum if last else 0),
@@ -1507,7 +1574,8 @@ def meta(db: Session = Depends(get_db), user: models.User = VIEW):
         "dummy": _dummy_count(db),
         "me": {"id": user.id, "name": user.full_name, "username": user.username, "admin": user.role == "admin",
                "accounts": "accounts_invoices" in perms, "boards": "estimation_boards" in perms,
-               "pc_can": sorted(pc_roles(user, _rules(db), perms)[0]), "pc_mine": sorted(pc_roles(user, _rules(db), perms)[1])},
+               "pc_can": sorted(pc_roles(user, _rules(db), perms)[0]), "pc_mine": sorted(pc_roles(user, _rules(db), perms)[1]),
+               "pc_delete": pc_deleter(db, user, None, perms)},
         "today": today().isoformat(),
     }
 
@@ -2035,8 +2103,8 @@ def del_row(kind: str, rid: int, db: Session = Depends(get_db), user: models.Use
     row = db.query(model).get(rid)
     if not row:
         return {"ok": True}
-    if kind == "subpcs" and row.status == "Paid" and user.role != "admin":
-        raise HTTPException(400, "A paid certificate cannot be removed. Ask an admin.")
+    if kind == "subpcs":                     # certificates: only through Delete (reason, latest only, kept in the history)
+        raise HTTPException(400, "Use Delete on the certificate - the contracts manager gives a reason, and it is kept in the history.")
     if kind == "subs":
         if db.query(EstSubPC).filter(EstSubPC.sub_id == rid, EstSubPC.status == "Paid").first() and user.role != "admin":
             raise HTTPException(400, "This subcontract has paid certificates - only an admin can remove it.")
@@ -2090,6 +2158,138 @@ def del_row(kind: str, rid: int, db: Session = Depends(get_db), user: models.Use
         _refill_client(db, pid)
     db.commit()
     return {"ok": True}
+
+
+# ---- delete a payment certificate (contracts manager / admin), kept in the history (11/12/2026) ----------------
+
+def _snap(row):
+    out = {}
+    for col in row.__table__.columns:
+        v = getattr(row, col.name)
+        out[col.name] = v.isoformat() if hasattr(v, "isoformat") else v
+    return out
+
+
+def _unsnap(model, d):
+    import datetime as _dt
+    kw = {}
+    for col in model.__table__.columns:
+        if col.name == "id" or col.name not in d:
+            continue
+        v = d[col.name]
+        if v is not None and isinstance(col.type, DateTime):
+            v = _dt.datetime.fromisoformat(v)
+        elif v is not None and isinstance(col.type, Date):
+            v = _dt.date.fromisoformat(v[:10])
+        kw[col.name] = v
+    return model(**kw)
+
+
+def _pc_label(db, pc):
+    try:
+        import est_pcsheet
+        s_ = _sub_of(db, pc.sub_id)
+        return est_pcsheet._pc_ref(_project(db, s_.project_id), s_, pc)
+    except Exception:
+        return ""
+
+
+@router.post("/store/est/subpcs/{rid}/delete")
+def delete_pc(rid: int, payload: dict, db: Session = Depends(get_db), user: models.User = VIEW):
+    """Delete the latest certificate of a subcontract: a reason, the contracts manager or an admin. Kept with its PDF."""
+    if not pc_deleter(db, user):
+        raise HTTPException(403, "Only the contracts manager (or an admin) deletes a payment certificate.")
+    reason = (payload.get("reason") or "").strip()
+    if not reason:
+        raise HTTPException(400, "Give the reason for deleting it.")
+    pc = db.query(EstSubPC).get(rid)
+    if not pc:
+        raise HTTPException(404, "That certificate is not there any more.")
+    newer = db.query(EstSubPC).filter(EstSubPC.sub_id == pc.sub_id, EstSubPC.id != pc.id,
+                                      ((EstSubPC.seq > (pc.seq or 0)) | ((EstSubPC.seq == (pc.seq or 0)) & (EstSubPC.id > pc.id)))).order_by(EstSubPC.seq).all()
+    if newer:
+        raise HTTPException(400, f"Only the latest certificate can be deleted, so 'Previously certified' stays right - delete PC {newer[-1].seq or 0:02d} first"
+                                 + (f" (and the ones before it, down to PC {newer[0].seq or 0:02d})" if len(newer) > 1 else "") + ".")
+    s_ = _sub_of(db, pc.sub_id)
+    calc = {c["id"]: c for c in sub_chain(db.query(EstSubPC).filter(EstSubPC.sub_id == pc.sub_id).all(), s_)}
+    payable = r2((calc.get(pc.id) or {}).get("payable", 0))
+    if (pc.status or "") == "Paid" and not payload.get("paid_ok"):
+        raise HTTPException(409, {"paid": True, "msg": f"This PC is marked as paid (AED {payable:,.2f}). Delete anyway?"})
+    import est_pcsheet
+    pdf = None
+    try:
+        pdf = est_pcsheet.render_pdf(est_pcsheet.build_doc(db, pc))
+        pdf = pdf.getvalue() if hasattr(pdf, "getvalue") else bytes(pdf)
+    except Exception:
+        pdf = None
+    ref = _pc_label(db, pc)
+    snap = {"pc": _snap(pc), "lines": [_snap(x) for x in db.query(est_pcsheet.EstPCLine).filter(est_pcsheet.EstPCLine.pc_id == pc.id).all()],
+            "deducts": [_snap(x) for x in db.query(est_pcsheet.EstPCDeduct).filter(est_pcsheet.EstPCDeduct.pc_id == pc.id).all()]}
+    db.add(EstPCBin(sub_id=pc.sub_id, seq=pc.seq or 0, ref=ref, payable=payable, status=pc.status or "", snapshot=json.dumps(snap),
+                    pdf=pdf, reason=reason, deleted_by=user.full_name or user.username))
+    est_pcsheet.drop_pc(db, pc.id)
+    db.delete(pc)
+    db.flush()
+    est_pcsheet.refresh_sub(db, pc.sub_id)
+    _refill_sub(db, pc.sub_id)
+    db.add(models.AuditLog(user_id=user.id, action="est_pc_deleted",
+                           details=f"{s_.name}: PC {pc.seq or 0:02d} ({ref}) deleted - {pc.status or ''}, AED {payable:,.2f} - reason: {reason}"))
+    db.commit()
+    return {"ok": True, "seq": pc.seq or 0}
+
+
+@router.get("/store/est/subs/{sid}/deleted")
+def deleted_pcs(sid: int, db: Session = Depends(get_db), user: models.User = VIEW):
+    """The certificates deleted from a subcontract: who, when (DD/MM/YYYY HH:mm, Dubai), why - and whether an admin
+    can bring one back now (no newer certificate since)."""
+    from datetime import timedelta as _td
+    top = max([x.seq or 0 for x in db.query(EstSubPC).filter(EstSubPC.sub_id == sid).all()] or [0])
+    out = []
+    for b in db.query(EstPCBin).filter(EstPCBin.sub_id == sid).order_by(EstPCBin.id.desc()).all():
+        at = (b.deleted_at + _td(hours=4)).strftime("%d/%m/%Y %H:%M") if b.deleted_at else ""
+        out.append({"id": b.id, "seq": b.seq, "ref": b.ref, "payable": b.payable, "status": b.status, "reason": b.reason,
+                    "by": b.deleted_by, "at": at, "restored": bool(b.restored_at), "restored_by": b.restored_by,
+                    "can_restore": user.role == "admin" and not b.restored_at and top < (b.seq or 0)})
+    return out
+
+
+@router.get("/store/est/deleted-pcs/{bid}/pdf")
+def deleted_pc_pdf(bid: int, db: Session = Depends(get_db), user: models.User = VIEW):
+    from fastapi.responses import Response
+    b = db.query(EstPCBin).get(bid)
+    if not b or not b.pdf:
+        raise HTTPException(404, "No PDF kept for that certificate.")
+    return Response(b.pdf, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="deleted-PC{b.seq:02d}.pdf"'})
+
+
+@router.post("/store/est/deleted-pcs/{bid}/restore")
+def restore_pc(bid: int, db: Session = Depends(get_db), user: models.User = VIEW):
+    """An admin brings a deleted certificate back - only while no newer one has been made on the subcontract."""
+    if user.role != "admin":
+        raise HTTPException(403, "Only an admin brings a deleted certificate back.")
+    import est_pcsheet
+    b = db.query(EstPCBin).get(bid)
+    if not b or b.restored_at:
+        raise HTTPException(404, "That certificate is not in the history (or was already brought back).")
+    top = max([x.seq or 0 for x in db.query(EstSubPC).filter(EstSubPC.sub_id == b.sub_id).all()] or [0])
+    if top >= (b.seq or 0):
+        raise HTTPException(400, f"PC {top:02d} has been made since - it can't come back as PC {b.seq:02d}.")
+    snap = json.loads(b.snapshot or "{}")
+    pc = _unsnap(EstSubPC, snap.get("pc") or {})
+    db.add(pc)
+    db.flush()
+    for x in snap.get("lines") or []:
+        ln = _unsnap(est_pcsheet.EstPCLine, x); ln.pc_id = pc.id; db.add(ln)
+    for x in snap.get("deducts") or []:
+        d = _unsnap(est_pcsheet.EstPCDeduct, x); d.pc_id = pc.id; db.add(d)
+    from datetime import datetime as _dtm, timezone as _tz
+    b.restored_at, b.restored_by = _dtm.now(_tz.utc), user.full_name or user.username
+    db.flush()
+    est_pcsheet.refresh_sub(db, b.sub_id)
+    _refill_sub(db, b.sub_id)
+    db.add(models.AuditLog(user_id=user.id, action="est_pc_restored", details=f"PC {b.seq:02d} ({b.ref}) brought back - deleted for: {b.reason}"))
+    db.commit()
+    return {"ok": True, "id": pc.id}
 
 
 # ---- one click: the next step of an invoice ------------------------------------------------
@@ -2267,7 +2467,7 @@ def _pc_step_do(rid, data, db, user):
         raise HTTPException(400, "Fill in the certificate first (work done to date, or the advance) - then press Prepared.")
     s = _sub_of(db, pc.sub_id)
     if step == "Paid":
-        calc = {c["id"]: c for c in chain(db.query(EstSubPC).filter(EstSubPC.sub_id == s.id).all(), s.adv_pct, s.ret_pct, s.vat_pct)}
+        calc = {c["id"]: c for c in sub_chain(db.query(EstSubPC).filter(EstSubPC.sub_id == s.id).all(), s)}
         amt = data.get("amount")
         pc.paid_amount = _coerce(F, amt, "amount") if amt not in (None, "") else calc[pc.id]["payable"]
         pc.paid_ref = str(data.get("ref") or pc.paid_ref or "")[:200]
@@ -2313,7 +2513,7 @@ def pc_old_paid(rid: int, data: dict = Body(default={}), db: Session = Depends(g
     if not _has_figures(db, pc):
         raise HTTPException(400, "Fill in the certificate first (work done to date) - then mark it as already paid.")
     s = _sub_of(db, pc.sub_id)
-    calc = {c["id"]: c for c in chain(db.query(EstSubPC).filter(EstSubPC.sub_id == s.id).all(), s.adv_pct, s.ret_pct, s.vat_pct)}
+    calc = {c["id"]: c for c in sub_chain(db.query(EstSubPC).filter(EstSubPC.sub_id == s.id).all(), s)}
     now = dubai_now()
     who = (user.full_name or user.username or "").strip()
     amt = data.get("amount")
@@ -2343,7 +2543,7 @@ def _pcs_brief(db, pcs):
     projects = {x.id: x for x in db.query(EstProject).filter(EstProject.id.in_({x.project_id for x in subs.values()})).all()} if subs else {}
     pay = {}
     for sid, s_ in subs.items():
-        for c in chain(db.query(EstSubPC).filter(EstSubPC.sub_id == sid).all(), s_.adv_pct, s_.ret_pct, s_.vat_pct):
+        for c in sub_chain(db.query(EstSubPC).filter(EstSubPC.sub_id == sid).all(), s_):
             pay[c["id"]] = c
     return subs, projects, pay
 

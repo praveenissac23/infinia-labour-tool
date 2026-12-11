@@ -426,6 +426,48 @@ def vo908_v03(SessionLocal):
         db.close()
 
 
+NONREC_LPO = "IC/LPO/20260159"          # 909's steel LPO: its 25% advance is a payment milestone, not recovered (owner 11/12/2026)
+
+
+def nonrec_advance(SessionLocal, lpo=NONREC_LPO):
+    """The 909 steel LPO was set to "a fixed % - 0" with the advance typed back on IPC 2 (10,000) to get the right
+    total. It is "Not recovered": IPC 2 then reads recovery 0.00, certified to date 20,000.00, previously certified
+    10,000.00 (PC 01 Advance), due 10,000.00 + VAT = 10,500.00 - the same total as before. Only when that total does
+    not change and IPC 2 is not paid."""
+    import estimation as E
+    key = "est_nonrec_lpo_20261211"
+    db = SessionLocal()
+    try:
+        if db.query(models.Setting).filter(models.Setting.key == key).first():
+            return
+        s = db.query(E.EstSub).filter(E.EstSub.lpo == lpo).first()
+        if not s:
+            return
+        pcs = db.query(E.EstSubPC).filter(E.EstSubPC.sub_id == s.id).order_by(E.EstSubPC.seq).all()
+        before = {c["id"]: c["payable"] for c in E.sub_chain(pcs, s)}
+        old = {"mode": s.adv_rec_mode, "pct": s.adv_rec_pct, "pcs": {p.id: [p.adv_rec_cum, p.adv_auto] for p in pcs}}
+        s.adv_rec_mode, s.adv_rec_pct = "none", None
+        for p in pcs:
+            if (p.status or "") not in E.LOCKED_STATUS:
+                p.adv_rec_cum, p.adv_auto = 0.0, True
+        db.flush()
+        E._refill_sub(db, s.id)
+        after = {c["id"]: c["payable"] for c in E.sub_chain(pcs, s)}
+        moved = {i: (before[i], after.get(i)) for i in before if abs((before[i] or 0) - (after.get(i) or 0)) > 0.005}
+        if moved:
+            db.rollback()
+            _note(db, f"{lpo} not set to 'Not recovered': the certificates' totals would change {moved}")
+            return
+        db.add(models.AuditLog(action="est_sub_saved", details=f"{lpo}: advance set to Not recovered (part of the payment terms) - totals unchanged; was {json.dumps(old)}"))
+        db.add(models.Setting(key=key, value=json.dumps(old)))
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        _note(db, f"{lpo} not set to 'Not recovered': {e}")
+    finally:
+        db.close()
+
+
 def run(SessionLocal):
     raida_groups(SessionLocal)
     abaad_whole(SessionLocal)
@@ -434,5 +476,6 @@ def run(SessionLocal):
     template_bill1(SessionLocal)
     template_fees_strip(SessionLocal)
     vo908_v03(SessionLocal)
+    nonrec_advance(SessionLocal)
     import visa
     visa.tidy_names(SessionLocal)
