@@ -64,6 +64,19 @@ ck("subcontract tiles: certified 40,000, advance left 0, balance work 0", eq(S["
 r = c.patch(f"/store/est/subpcs/{p2}", json={"adv_rec_cum": 5000, "adv_auto": False}, headers=A)
 ck("a recovery typed on a non-recoverable subcontract is not taken", eq({x["id"]: x for x in sub_of(s1)["pcs"]}[p2]["adv_rec_cum"], 0) and eq({x["id"]: x for x in sub_of(s1)["pcs"]}[p2]["payable"], 10500))
 
+# never negative: work just at the advance with 5% retention (10,000 work, 9,500 after retention < 10,000 advance)
+s4 = post("/store/est/subs", {"project_id": pid, "name": "Ret Steel", "scope": "Steel", "kind": "LPO", "value": 40000, "adv_pct": 25, "adv_rec_mode": "none", "ret_pct": 5, "vat_pct": 5}).json()["id"]
+post("/store/est/subpcs", {"sub_id": s4, "pc_type": "Advance", "adv_amount": 10000})
+r4 = post("/store/est/subpcs", {"sub_id": s4, "work_cum": 10000}).json()["id"]
+x4 = {x["id"]: x for x in sub_of(s4)["pcs"]}[r4]
+ck("work at the advance with retention: this certificate 0.00, never negative", eq(x4["this"], 0) and eq(x4["net_cum"], 10000), x4)
+c.patch(f"/store/est/subpcs/{r4}", json={"work_cum": 20000}, headers=A)
+x4 = {x["id"]: x for x in sub_of(s4)["pcs"]}[r4]
+ck("20,000 work, 5% retention: certified 19,000 - previously 10,000 = 9,000", eq(x4["net_cum"], 19000) and eq(x4["this"], 9000), x4)
+s = SessionLocal(); d4 = PS.build_doc(s, s.get(E.EstSubPC, r4)); s.close()
+ck("...header Certified Amount = line 3 (19,000.00)", any(a_[1] == "AED 19,000.00" for pair in d4["cover"]["contract"] for a_ in pair if a_[0] == "Certified Amount"), d4["cover"]["contract"])
+ck("...the certificate page adds up to the same 9,450", eq({r[1]: r for r in d4["cover"]["rows"]}["TOTAL AMOUNT DUE FOR PAYMENT"][3], 9450), d4["cover"]["rows"])
+
 # ---- a recoverable advance works as before
 s2 = post("/store/est/subs", {"project_id": pid, "name": "Recover Co", "scope": "Blockwork", "value": 100000, "adv_pct": 10, "vat_pct": 5}).json()["id"]
 post("/store/est/subpcs", {"sub_id": s2, "pc_type": "Advance", "adv_amount": 10000})
@@ -114,10 +127,16 @@ ck("a QS cannot restore", post(f"/store/est/deleted-pcs/{dl[0]['id']}/restore", 
 r = post(f"/store/est/deleted-pcs/{dl[0]['id']}/restore", {}, A)
 S = sub_of(s1); back = [x for x in S["pcs"] if x["seq"] == 3]
 ck("an admin brings it back: PC 03 again, paid, totals back to 40,000", r.status_code == 200 and back and back[0]["status"] == "Paid" and eq(S["certified"], 40000), (r.text, S["certified"]))
+ck("a subcontract with certificates can't be removed by a non-admin", c.delete(f"/store/est/subs/{s1}", headers=CM).status_code == 400)
 post(f"/store/est/subpcs/{back[0]['id']}/delete", {"reason": "again", "paid_ok": True}, CM)
+post(f"/store/est/subpcs/{p2}/delete", {"reason": "both out"}, CM)
+dl2 = c.get(f"/store/est/subs/{s1}/deleted", headers=A).json()
+ck("PC 03 and PC 02 both deleted: only PC 02 can come back first", [r_["seq"] for r_ in dl2 if r_["can_restore"]] == [2], dl2)
+ck("...PC 03 first is refused", post(f"/store/est/deleted-pcs/{next(r_['id'] for r_ in dl2 if r_['seq'] == 3 and not r_['restored'])}/restore", {}, A).status_code == 400)
+post(f"/store/est/deleted-pcs/{next(r_['id'] for r_ in dl2 if r_['seq'] == 2)}/restore", {}, A)
 n3 = post("/store/est/subpcs", {"sub_id": s1, "inv_ref": "INV-3b", "work_cum": 30000}).json()["id"]
 ck("the next certificate takes the number again (a new PC 03)", next(x for x in sub_of(s1)["pcs"] if x["id"] == n3)["seq"] == 3)
-dl = c.get(f"/store/est/subs/{s1}/deleted", headers=A).json()
+dl = [r_ for r_ in c.get(f"/store/est/subs/{s1}/deleted", headers=A).json() if r_["seq"] == 3 and not r_["restored"]]
 r = post(f"/store/est/deleted-pcs/{dl[0]['id']}/restore", {}, A)
 ck("a newer PC made since: no restore", r.status_code == 400 and not dl[0]["can_restore"], r.text)
 

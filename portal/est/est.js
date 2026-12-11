@@ -369,12 +369,14 @@ function combo(el, items, onPick, placeholder) {
 }
 
 // ---------- the same money as the server, for the live figures in a form ----------
-function chainCalc(pcs, advPct, retPct, vatPct, workKey = "work_cum") {
+// nonrec: the advance is not recovered (a payment milestone) - the work certified, never less than the advance paid
+function chainCalc(pcs, advPct, retPct, vatPct, workKey = "work_cum", nonrec = false) {
   let prev = 0, advPaid = 0; const out = [];
   for (const p of pcs) {
     advPaid = r2(advPaid + Number(p.adv_amount || 0));
     const work = r2(p[workKey]), gross = r2(work + Number(p.var_cum || 0) + Number(p.mos_cum || 0));
-    const net = r2(gross + advPaid - (p.adv_rec_cum || 0) - (p.ret_cum || 0) + Number(p.ret_rel_cum || 0) - (p.other_cum || 0));
+    const net = nonrec ? r2(Math.max(advPaid, gross - (p.ret_cum || 0) + Number(p.ret_rel_cum || 0) - (p.other_cum || 0)))
+                       : r2(gross + advPaid - (p.adv_rec_cum || 0) - (p.ret_cum || 0) + Number(p.ret_rel_cum || 0) - (p.other_cum || 0));
     const th = r2(net - prev), vat = r2(th * (vatPct || 0) / 100);
     out.push({ net, this: th, vat, payable: r2(th + vat), advPaid }); prev = net;
   }
@@ -1275,15 +1277,16 @@ function certifyForm(sid, pcid) {
     const v = readForm(fields);
     const n = x => Number(String(x || 0).replace(/,/g, "")) || 0;
     const advPaidBefore = prev ? prev.adv_paid_cum : 0, advPaid = advPaidBefore + n(v.adv_amount), work = n(v.work_cum);
-    if (v.adv_auto) { const pct = s.adv_pct || (s.revised ? 100 * advPaid / s.revised : 0); const a = pct ? Math.min(advPaid, work * pct / 100) : Math.min(advPaid, n(v.adv_rec_cum)); $("#f-adv_rec_cum").value = r2(a); }
+    if (s.adv_nonrec) $("#f-adv_rec_cum").value = 0;        // not recovered: nothing taken back
+    else if (v.adv_auto) { const pct = s.adv_pct || (s.revised ? 100 * advPaid / s.revised : 0); const a = pct ? Math.min(advPaid, work * pct / 100) : Math.min(advPaid, n(v.adv_rec_cum)); $("#f-adv_rec_cum").value = r2(a); }
     if (v.ret_auto) $("#f-ret_cum").value = r2((work + Number(p.var_cum || 0)) * s.ret_pct / 100);
     $("#f-adv_rec_cum").disabled = v.adv_auto; $("#f-ret_cum").disabled = v.ret_auto;
     const now = { work_cum: work, mos_cum: n(v.mos_cum), adv_amount: n(v.adv_amount), adv_rec_cum: n($("#f-adv_rec_cum").value), ret_cum: n($("#f-ret_cum").value), ret_rel_cum: n(v.ret_rel_cum), other_cum: n(v.other_cum) };
     const list = s.pcs.map(x => x.id === p.id ? Object.assign({}, x, now) : x);
-    const c = chainCalc(list, s.adv_pct, s.ret_pct, s.vat_pct)[idx];
-    const pn = idx ? chainCalc(list, s.adv_pct, s.ret_pct, s.vat_pct)[idx - 1].net : 0;
+    const c = chainCalc(list, s.adv_pct, s.ret_pct, s.vat_pct, "work_cum", !!s.adv_nonrec)[idx];
+    const pn = idx ? chainCalc(list, s.adv_pct, s.ret_pct, s.vat_pct, "work_cum", !!s.adv_nonrec)[idx - 1].net : 0;
     const row = (l, a, cls = "") => `<tr class="${cls}"><td>${l}</td><td class="r">${money(a, false)}</td></tr>`;
-    $("#calc").innerHTML = `<table>${row("Work done to date", work)}${now.mos_cum ? row("Material on site", now.mos_cum) : ""}${c.advPaid ? row("Advance paid", c.advPaid) : ""}${now.adv_rec_cum ? row("Less advance recovered", -now.adv_rec_cum) : ""}${now.ret_cum ? row("Less retention", -now.ret_cum) : ""}${now.ret_rel_cum ? row("Add retention released", now.ret_rel_cum) : ""}${now.other_cum ? row("Less other deductions", -now.other_cum) : ""}
+    $("#calc").innerHTML = `<table>${row("Work done to date", work)}${now.mos_cum ? row("Material on site", now.mos_cum) : ""}${c.advPaid && !s.adv_nonrec ? row("Advance paid", c.advPaid) : ""}${s.adv_nonrec && c.advPaid ? row("Advance (not recovered - part of the payment terms)", Math.max(0, c.net - (work + now.mos_cum - now.ret_cum + now.ret_rel_cum - now.other_cum))) : ""}${now.adv_rec_cum ? row("Less advance recovered", -now.adv_rec_cum) : ""}${now.ret_cum ? row("Less retention", -now.ret_cum) : ""}${now.ret_rel_cum ? row("Add retention released", now.ret_rel_cum) : ""}${now.other_cum ? row("Less other deductions", -now.other_cum) : ""}
       ${row("Net to date", c.net, "b")}${row("Less previous certificates", -pn)}${row("This certificate", c.this, "b")}${row("VAT " + s.vat_pct + "%", c.vat)}${row("Amount payable", c.payable, "p")}</table>
       ${work > s.revised + 0.01 ? `<div class="warn">Work done is above the revised value (${money(s.revised, false)}). Add a variation if this is right.</div>` : ""}${c.this < 0 ? '<div class="warn">This certificate is negative - it takes money back.</div>' : ""}`;
   };

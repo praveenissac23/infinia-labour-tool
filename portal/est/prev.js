@@ -227,7 +227,7 @@ function prevPcForm(x, keepSub) {
     const advBefore = earlier.reduce((a, p) => a + Number(p.adv_amount || 0), 0);
     const me = { seq, work_cum: prevN(v.work_cum), var_cum: prevN(v.var_cum), mos_cum: prevN(v.mos_cum), adv_amount: r2(prevN(v.adv_cum) - advBefore),
                  adv_rec_cum: prevN(v.adv_rec_cum), ret_cum: prevN(v.ret_cum), ret_rel_cum: prevN(v.ret_rel_cum), other_cum: prevN(v.other_cum) };
-    const c = chainCalc([...earlier, me], s.adv_pct, s.ret_pct, s.vat_pct);
+    const c = chainCalc([...earlier, me], s.adv_pct, s.ret_pct, s.vat_pct, "work_cum", !!s.adv_nonrec);
     const mine = c[c.length - 1], prevNet = c.length > 1 ? c[c.length - 2].net : 0;
     calc = mine;
     const row = (l, a, cert, ok) => `<tr><td>${l}</td><td class="r">${money(a, false)}</td><td class="r">${cert == null ? "" : money(cert, false)}</td><td>${cert == null ? "" : ok ? '<span class="ok">&#10003;</span>' : '<span class="bad">&#10007;</span>'}</td></tr>`;

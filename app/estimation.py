@@ -686,7 +686,7 @@ def pc_deleter(db, user, rules=None, perms=None):
     rid = getattr(user, "access_role_id", None)
     if rid:
         r = db.query(models.AccessRole).get(rid)
-        if r and "contracts manager" in (r.name or "").lower():
+        if r and (r.name or "").strip().lower() in ("contracts manager", "senior contracts manager"):
             return True
     return False
 
@@ -1043,8 +1043,8 @@ def chain(pcs, adv_pct, ret_pct, vat_pct, work_key="work_cum", fill=False, base=
         work = r2(getattr(pc, work_key))
         var = r2(getattr(pc, "var_cum", 0) or 0)
         gross = r2(work + var + (pc.mos_cum or 0))
-        if nonrec:
-            net = r2(gross + max(0.0, adv_paid - gross) - (pc.ret_cum or 0) + (pc.ret_rel_cum or 0) - (pc.other_cum or 0))
+        if nonrec:                                # the work certified (after retention / deductions), never less than the advance paid
+            net = r2(max(adv_paid, gross - (pc.ret_cum or 0) + (pc.ret_rel_cum or 0) - (pc.other_cum or 0)))
         else:
             net = r2(gross + adv_paid - (pc.adv_rec_cum or 0) - (pc.ret_cum or 0) + (pc.ret_rel_cum or 0) - (pc.other_cum or 0))
         this = r2(net - prev_net)
@@ -1108,7 +1108,7 @@ def _sub_bundle(db, s, vos, pcs, rules):
         "payable_total": r2(certified + vat_certified),
         "to_pay": r2(certified + vat_certified - paid), "balance": r2(revised - last_work),
         "done_pct": None if remeasure else (round(100.0 * last_work / revised, 1) if revised else 0.0), "remeasure": remeasure,
-        "adv_paid": adv_paid, "adv_rec": r2(last.adv_rec_cum if last else 0), "adv_left": (r2(max(0.0, adv_paid - last_work)) if sub_rec_rule(s)["mode"] == "none"
+        "adv_paid": adv_paid, "adv_rec": r2(last.adv_rec_cum if last else 0), "adv_left": (r2(max(0.0, adv_paid - ((last.work_cum or 0) + (last.var_cum or 0) + (last.mos_cum or 0) if last else 0))) if sub_rec_rule(s)["mode"] == "none"
                      else r2(adv_paid - (last.adv_rec_cum if last else 0))),   # not recovered: the advance the work has not reached yet
         "adv_nonrec": sub_rec_rule(s)["mode"] == "none", "deleted_pcs": db.query(EstPCBin).filter(EstPCBin.sub_id == s.id, EstPCBin.restored_at.is_(None)).count(),
         "ret_held": r2(last.ret_cum if last else 0), "ret_released": r2(last.ret_rel_cum if last else 0),
@@ -2106,8 +2106,8 @@ def del_row(kind: str, rid: int, db: Session = Depends(get_db), user: models.Use
     if kind == "subpcs":                     # certificates: only through Delete (reason, latest only, kept in the history)
         raise HTTPException(400, "Use Delete on the certificate - the contracts manager gives a reason, and it is kept in the history.")
     if kind == "subs":
-        if db.query(EstSubPC).filter(EstSubPC.sub_id == rid, EstSubPC.status == "Paid").first() and user.role != "admin":
-            raise HTTPException(400, "This subcontract has paid certificates - only an admin can remove it.")
+        if db.query(EstSubPC).filter(EstSubPC.sub_id == rid).first() and user.role != "admin":
+            raise HTTPException(400, "This subcontract has payment certificates - delete them first (contracts manager), or ask an admin.")
         import est_pcsheet
         est_pcsheet.drop_sub(db, rid)
         db.query(EstSubPC).filter(EstSubPC.sub_id == rid).delete(synchronize_session=False)
@@ -2249,7 +2249,7 @@ def deleted_pcs(sid: int, db: Session = Depends(get_db), user: models.User = VIE
         at = (b.deleted_at + _td(hours=4)).strftime("%d/%m/%Y %H:%M") if b.deleted_at else ""
         out.append({"id": b.id, "seq": b.seq, "ref": b.ref, "payable": b.payable, "status": b.status, "reason": b.reason,
                     "by": b.deleted_by, "at": at, "restored": bool(b.restored_at), "restored_by": b.restored_by,
-                    "can_restore": user.role == "admin" and not b.restored_at and top < (b.seq or 0)})
+                    "can_restore": user.role == "admin" and not b.restored_at and (b.seq or 0) == top + 1})
     return out
 
 
@@ -2274,6 +2274,8 @@ def restore_pc(bid: int, db: Session = Depends(get_db), user: models.User = VIEW
     top = max([x.seq or 0 for x in db.query(EstSubPC).filter(EstSubPC.sub_id == b.sub_id).all()] or [0])
     if top >= (b.seq or 0):
         raise HTTPException(400, f"PC {top:02d} has been made since - it can't come back as PC {b.seq:02d}.")
+    if (b.seq or 0) != top + 1:                  # one after the other, so "previously certified" stays right
+        raise HTTPException(400, f"Bring back PC {top + 1:02d} first - PC {b.seq:02d} comes after it.")
     snap = json.loads(b.snapshot or "{}")
     pc = _unsnap(EstSubPC, snap.get("pc") or {})
     db.add(pc)

@@ -154,9 +154,11 @@ async function pcSheet(pcid) {
     const other = (d.deds.length || S.deds.length) ? r2(earlier + mine) : num(S.f.other_cum);
     const i = d.pcs.findIndex(x => x.id === d.pc.id), prev = d.pcs[i - 1];
     const advPaid = r2((prev ? prev.adv_paid_cum : 0) + num(S.f.adv_amount));
-    const advRec = S.f.adv_auto ? r2(Math.min(advPaid, work * ((s.adv_pct || (s.revised ? 100 * advPaid / s.revised : 0))) / 100)) : num(S.f.adv_rec_cum);
+    const nonrec = !!s.adv_nonrec;              // not recovered: a payment milestone, nothing taken back
+    const advRec = nonrec ? 0 : S.f.adv_auto ? r2(Math.min(advPaid, work * ((s.adv_pct || (s.revised ? 100 * advPaid / s.revised : 0))) / 100)) : num(S.f.adv_rec_cum);
     const ret = S.f.ret_auto ? r2((work + vr) * (s.ret_pct || 0) / 100) : num(S.f.ret_cum);
-    const net = r2(work + vr + num(S.f.mos_cum) + advPaid - advRec - ret + num(S.f.ret_rel_cum) - other);
+    const net = nonrec ? r2(Math.max(advPaid, work + vr + num(S.f.mos_cum) - ret + num(S.f.ret_rel_cum) - other))
+                       : r2(work + vr + num(S.f.mos_cum) + advPaid - advRec - ret + num(S.f.ret_rel_cum) - other);
     const prevNet = prev ? prev.net_cum : 0, th = r2(net - prevNet), vat = r2(th * (s.vat_pct || 0) / 100);
     return { work, vr, other, advPaid, advRec, ret, net, prevNet, th, vat, pay: r2(th + vat) };
   };

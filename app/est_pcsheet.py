@@ -537,6 +537,7 @@ def sheet(db, pc, user=None):
         "pc": E._plain(pc, E.KINDS["subpcs"][2]), "calc": calc.get(pc.id), "prev_calc": calc.get(prev.id) if prev else None,
         "pcs": [dict(E._plain(x, E.KINDS["subpcs"][2]), **calc.get(x.id, {})) for x in pcs],
         "sub": dict(E._plain(s, E.KINDS["subs"][2]), revised=E.sub_revised(s, vos), vo_total=r2(sum(v.amount or 0 for v in vos)),
+                    adv_nonrec=E.sub_rec_rule(s)["mode"] == "none",
                     sup=_sub_details(s, sup)),
         "project": {"code": p.code, "name": p.name, "client": p.client, "location": p.location},
         "items": [_item_out(i) for i in items],
@@ -791,8 +792,9 @@ def cover_page(s, pc, p, pm, sh, work, var, total_exec, adv_paid, adv_before, re
         rows.append(("add", "Add: Material on site", "", mos))
     nonrec = E.sub_rec_rule(s)["mode"] == "none"   # the advance is not recovered: a payment milestone (11/12/2026)
     adv_now = r2(adv_paid - adv_before)            # the advance certified on this certificate (its own advance amount)
-    if nonrec:                                     # the advance counts only while the work has not reached it
-        adv_now = r2(max(0.0, adv_paid - (work + var + (mos or 0))))
+    if nonrec:                                     # the advance counts only while the work (after retention and
+        ret_, rel_ = r2(pc.ret_cum or 0), r2(pc.ret_rel_cum or 0)          # deductions) has not reached it
+        adv_now = r2(max(0.0, adv_paid - (work + var + (mos or 0) - ret_ + rel_ - r2(pc.other_cum or 0))))
     if adv_now:
         rows.append(("add", "Add: Advance payment", (f"{_pc(s.adv_pct)} of contract value" if s.adv_pct else "")
                      if not nonrec or not adv_before else "Advance not yet covered by the work done", adv_now))
@@ -856,9 +858,9 @@ def cover_page(s, pc, p, pm, sh, work, var, total_exec, adv_paid, adv_before, re
     contract = [(("Contract Value", f"AED {_m(cv, False)}" if cv else "Re-measurable"), ("Contract Type", ctype))]
     if vo:
         contract.append((("Approved Variations", f"AED {_m(vo, False)}"), ("Revised Contract Value", f"AED {_m(sh['sub']['revised'], False)}" if cv else "")))
-        contract.append((("Certified Amount", f"AED {_m(total_exec, False)}"), ("", "")))
+        contract.append((("Certified Amount", f"AED {_m(netc if nonrec else total_exec, False)}"), ("", "")))
     else:
-        contract.append((("Approved Variations", "N/A"), ("Certified Amount", f"AED {_m(total_exec, False)}")))
+        contract.append((("Approved Variations", "N/A"), ("Certified Amount", f"AED {_m(netc if nonrec else total_exec, False)}")))
     adv_amt = r2((s.adv_pct or 0) * cv / 100) if cv else adv_paid
     terms = terms_with_values(s.pay_terms or "", s.adv_pct or 0, adv_amt or adv_paid, s.ret_pct or 0, ret, rel)
     return {"project": p.name or "", "grid": grid, "contract": contract, "terms": terms, "remarks": pc.remarks or "Nil",
@@ -946,7 +948,7 @@ def build_doc(db, pc):
         "contract": [("Contract Value", f"AED {_m(s.value, False)}" if s.value else (s.contract_type or "Re-measurable based on actual quantities executed")),
                      ("Approved variation", f"AED {_m(sh['sub']['vo_total'], False)}" if sh["sub"]["vo_total"] else "N/A"),
                      ("Rev. Contract Value", f"AED {_m(sh['sub']['revised'], False)}" if s.value else ""),
-                     ("Certified Amount", f"AED {_m(total_exec, False)}"), ("Remarks (if any)", pc.remarks or "Nil")],
+                     ("Certified Amount", f"AED {_m(next((r[3] for r in cover['rows'] if r[1] == 'Net value certified to date'), total_exec) if E.sub_rec_rule(s)['mode'] == 'none' else total_exec, False)}"), ("Remarks (if any)", pc.remarks or "Nil")],
         "contract_type": s.contract_type or "", "pay_terms": s.pay_terms or "",
         "A": [("Value of Work Executed to Date", _dt(pc.measured_on), work), ("Value of Variations Executed to Date", _dt(pc.measured_on), var)],
         "A_total": total_exec,
