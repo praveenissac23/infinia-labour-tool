@@ -177,6 +177,15 @@ def _model(fmt):
 _EXP_CACHE = {}
 
 
+def _forget_owed(fid):
+    """The dashboards' Submitted this month / Outstanding read this format's bills afresh (est_owed)."""
+    try:
+        import est_owed
+        est_owed.forget_format(fid)
+    except Exception:
+        pass
+
+
 def _bill_model(fmt, b_or_inputs):
     """The format with this bill's inserted rows applied (lines the office added to a table)."""
     inputs = b_or_inputs if isinstance(b_or_inputs, dict) else _inputs(b_or_inputs)
@@ -2045,6 +2054,7 @@ def template_fees_out(db, fmt):
     fmt.model = json.dumps(m)
     for c_ in (_MODEL_CACHE, _LIST_CACHE):
         c_.pop(fmt.id, None)
+    _forget_owed(fmt.id)
     for k_ in [k_ for k_ in _EXP_CACHE if k_[0] == fmt.id]:
         _EXP_CACHE.pop(k_, None)
     for b in bills:
@@ -2083,6 +2093,7 @@ def redo_first_bill(db, fmt, b, user_id=None):
     fmt.model = json.dumps(m0)
     for c_ in (_MODEL_CACHE, _LIST_CACHE):
         c_.pop(fmt.id, None)
+    _forget_owed(fmt.id)
     for k_ in [k_ for k_ in _EXP_CACHE if k_[0] == fmt.id]:
         _EXP_CACHE.pop(k_, None)
     model = _model(fmt)
@@ -2402,6 +2413,7 @@ async def upload_format(project_id: int = Form(...), name: str = Form(""), file:
         db.commit()
         for c_ in (_MODEL_CACHE, _LIST_CACHE, _RECHECK):
             c_.pop(old_t.id, None)
+        _forget_owed(old_t.id)
     what = {"template": "bill format (template)", "template_ipa1": "bill format (template, its figures as IPA 1)",
             "previous": "previous bill", "": "bill workbook"}[role]
     E.M.log_action(db, user.id, "est_bill_format", f"project #{project_id}: {what} {f.filename} ({chk['same']}/{chk['formulas']} formulas as Excel)"
@@ -2425,7 +2437,7 @@ def template_fees(fid: int, payload: dict = Body(...), db: Session = Depends(get
     m["moved_fees_add"] = bool(payload.get("add"))
     f.model = json.dumps(m)
     db.commit()
-    _MODEL_CACHE.pop(fid, None); _LIST_CACHE.pop(fid, None)
+    _MODEL_CACHE.pop(fid, None); _LIST_CACHE.pop(fid, None); _forget_owed(fid)
     for k in [k for k in _EXP_CACHE if k[0] == fid]:
         _EXP_CACHE.pop(k, None)
     lines = m.get("moved_fees") or []
@@ -2459,7 +2471,7 @@ def delete_format(fid: int, db: Session = Depends(get_db), user: models.User = E
     db.query(EstBill).filter(EstBill.format_id == fid).delete(synchronize_session=False)
     db.delete(f)
     db.commit()
-    _MODEL_CACHE.pop(fid, None); _LIST_CACHE.pop(fid, None); _RECHECK.pop(fid, None)
+    _MODEL_CACHE.pop(fid, None); _LIST_CACHE.pop(fid, None); _forget_owed(fid); _RECHECK.pop(fid, None)
     for k in [k for k in _EXP_CACHE if k[0] == fid]:
         _EXP_CACHE.pop(k, None)
     E.M.log_action(db, user.id, "est_bill_format_removed", f"bill format #{fid} {f.filename}")

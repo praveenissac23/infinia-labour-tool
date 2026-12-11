@@ -22,7 +22,10 @@ ck("dates: Excel number, text, 'a & b', dd.mm.yyyy", O._date(46360) == date(2026
 ck("amounts: number, =formula of numbers; text or a cell reference -> none", O._num(1000) == 1000 and abs(O._num("=(989148-280)/1.05") - 941779.05) < .01
    and O._num("Paid against Bill IPA03") is None and O._num("='APP A'!C56") is None and O._num("__import__('os')") is None)
 ck("bill numbers: IPA 08, Payment Certificate No.10, label 9-R1, not 'Advance Payment'", O.bill_no("IPA 08") == 8 and O.bill_no("Payment Certificate No.10") == 10
-   and O.bill_no("9-R1") == 9 and O.bill_no("Payment Application No 7") == 7 and O.bill_no("Advance Payment") is None and O.bill_no("Payment received for Mobilization") is None)
+   and O.label_no("9-R1") == 9 and O.bill_no("Payment Application No 7") == 7 and O.bill_no("Advance Payment") is None and O.bill_no("Payment received for Mobilization") is None)
+ck("no powers or names: 9**9**9 and calls are refused at once", O._num("9**9**9") is None and O._num("=9**9**9") is None and O._num("2//1") is None and O._num("abs(-1)") is None and O._num("-5+2") == -3)
+ck("bill numbers the engine's way: IPC-05, IPA/07, IC/914/IPA/07, IPA 08-R1; not '10% Advance Payment'", O.bill_no("IPC-05") == 5 and O.bill_no("IPA/07") == 7
+   and O.bill_no("IC/914/IPA/07") == 7 and O.bill_no("IPA 08-R1") == 8 and O.bill_no("10% Advance Payment") is None and O.label_no("9-R1") == 9 and O.label_no("10") == 10)
 fake = [{"contract_id": 1, "ref": "IPA 3", "submitted": "2026-12-02", "status": "Pending", "due": 100.0, "owed": 100.0, "bill_id": 1, "latest_id": 1},
         {"contract_id": 2, "ref": "IPA 4", "submitted": "2026-12-05", "status": "Received", "due": 50.0, "owed": 0.0, "bill_id": 2, "latest_id": 2},
         {"contract_id": 2, "ref": "IPA 3", "submitted": "2026-11-05", "status": "Pending", "due": 70.0, "owed": 70.0, "bill_id": 3, "latest_id": 2}]
@@ -91,6 +94,13 @@ ck("...the breakdown shows it Received 0.00", any(r_["ref"] == f"IPA {lab}" and 
 P(b2, {"set": {"APP A": {r9["received"]["key"]: "Pending"}}})
 ck("marked back to Pending: outstanding back up", mine(DASH())["outstanding"] == due9, mine(DASH())["outstanding"])
 
+# a bill not approved yet is not submitted, even once the next bill lists it; Paid in the app is received
+db = SessionLocal(); bb = db.get(EB.EstBill, b1); bb.status = "Awaiting approval"; db.commit(); db.close()
+ck("bill 9 back to Awaiting approval: not counted though bill 10 lists it", mine(DASH())["outstanding"] == 0 and mine(DASH("2026-12"))["submitted_month"] is None, mine(DASH()))
+db = SessionLocal(); bb = db.get(EB.EstBill, b1); bb.status = "Paid"; db.commit(); db.close()
+ck("bill 9 Paid in the app: received, though its line still reads Pending", mine(DASH())["outstanding"] == 0, mine(DASH()))
+db = SessionLocal(); bb = db.get(EB.EstBill, b1); bb.status = "Approved"; db.commit(); db.close()
+ck("...Approved again: outstanding back", mine(DASH())["outstanding"] == due9)
 d = DASH()
 ck("totals row carries both columns", abs(d["totals"]["outstanding"] - sum(p["outstanding"] or 0 for p in d["projects"])) < .01
    and "submitted_month" in d["totals"], d["totals"])

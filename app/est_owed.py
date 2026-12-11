@@ -61,32 +61,55 @@ def _date(v):
     return None
 
 
-_ARITH = re.compile(r"^[\d\s.+\-*/()]+$")
-
-
 def _num(v):
-    """A number, or a sum typed as a formula of numbers only (=(989148-280)/1.05). None otherwise."""
+    """A number, or a sum typed as a formula of numbers only (=(989148-280)/1.05). None otherwise. Worked out by
+    walking the sum - numbers, + - * / and a leading minus only (no eval, no powers: 9**9**9 cannot freeze it)."""
+    import ast
+    import operator as op
     if isinstance(v, bool) or v in (None, ""):
         return None
     if isinstance(v, (int, float)):
         return float(v)
     s = str(v).strip().lstrip("=").replace(",", "")
-    if not s or not _ARITH.match(s):
+    if not s or len(s) > 200:
         return None
+    ops = {ast.Add: op.add, ast.Sub: op.sub, ast.Mult: op.mul, ast.Div: op.truediv}
+
+    def ev(n):
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)) and not isinstance(n.value, bool):
+            return float(n.value)
+        if isinstance(n, ast.BinOp) and type(n.op) in ops:
+            return ops[type(n.op)](ev(n.left), ev(n.right))
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.USub, ast.UAdd)):
+            return -ev(n.operand) if isinstance(n.op, ast.USub) else ev(n.operand)
+        raise ValueError
     try:
-        return float(eval(s, {"__builtins__": {}}, {}))      # digits and + - * / ( ) only - checked above
+        return ev(ast.parse(s, mode="eval").body)
     except Exception:
         return None
 
 
+def label_no(label):
+    """A bill's own label: "9-R1" -> 9, "10" -> 10, "IPA 07" -> 7."""
+    import est_bills_engine as BE
+    s = BE.strip_rev(str(label or "").strip())
+    m = re.match(r"^\s*(\d+)", s) or BE.bill_num_match(s)
+    return int(m.group(1) if m.re.groups else m.group(0)) if m else None
+
+
 def bill_no(text):
-    """The bill number: "IPA 08" -> 8, "Payment Certificate No.10" -> 10; a bill's own label "9-R1" -> 9."""
+    """The bill a Payments received line names, the engine's own way: "IPA 08", "IPC-05", "IPA/07", "Payment
+    Certificate No.10" (revision taken off: "IPA 08-R1" -> 8). Not a bill: "10% Advance Payment", "Advance
+    Payment", "Payment received for Mobilization" -> None."""
+    import est_bills_engine as BE
     s = str(text or "").strip()
-    m = re.match(r"^\s*(\d+)\b", s)
-    if m:
-        return int(m[1])
-    m = re.search(r"(?:IPA|PA|No\.?|Certificate|Application|Bill)\s*[-#:]?\s*0*(\d+)\b", s, re.I)
-    return int(m[1]) if m else None
+    if not re.search(r"[A-Za-z]", s) or not re.search(r"(payment|ipa|ipc|\bpa\b|bill|certificate|application)", s, re.I):
+        return None
+    t = BE.strip_rev(s)
+    m = BE.bill_num_match(t)
+    if not m or re.match(r"\s*%", t[m.end():]):
+        return None
+    return int(m.group(0))
 
 
 def _pay_rows(db, bill):
@@ -103,6 +126,7 @@ def _pay_rows(db, bill):
         inputs = EB._inputs(bill)
         model = EB._bill_model(fmt, inputs)
         pend = BE.pending_rows(model, inputs)
+        values = None
         for p in (model.get("map") or {}).get("payments", []):
             sh, cols = p["sheet"], p["cols"]
             s = next((x for x in model["sheets"] if x["name"] == sh), None)
@@ -121,15 +145,27 @@ def _pay_rows(db, bill):
                 return cell.get("v") if "v" in cell else (("=" + cell["f"]) if "f" in cell else None)
             for r in range(p["head_row"] + 1, p["total_row"]):
                 desc = raw(r, "desc")
-                out.append((bill_no(desc), str(desc or "").strip(), raw(r, "submitted"), raw(r, "received"), raw(r, "amount"),
+                amt = raw(r, "amount")
+                if isinstance(amt, str) and amt.startswith("=") and _num(amt) is None and cols.get("amount"):
+                    if values is None:                  # a formula of cells (=SUM(F20:F22), ='APP A'!C56): its figure
+                        values = BE.calculate(model, inputs)
+                    v = (values.get(sh) or {}).get(f"{r},{cols['amount']}")
+                    amt = v if isinstance(v, (int, float)) else amt
+                out.append((bill_no(desc), str(desc or "").strip(), raw(r, "submitted"), raw(r, "received"), amt,
                             r in pend.get(sh, [])))
             break                                       # the first previous-payments table is the bill's
     except Exception:
-        out = []
+        return []                                       # not kept: read again next time
     _ROWS[key] = out
     if len(_ROWS) > 300:
         _ROWS.pop(next(iter(_ROWS)))
     return out
+
+
+def forget_format(fid):
+    """A format read again or replaced: its bills' rows are read afresh."""
+    for k in [k for k in _ROWS if k[1] == fid]:
+        _ROWS.pop(k, None)
 
 
 def _ref(b_label, n):
@@ -147,19 +183,27 @@ def ledger(db, project_id, bills=None):
         kb = sorted([b for b in bills if b.contract_id == cid], key=lambda b: (b.seq or 0, b.id))
         latest = kb[-1]
         by_no = {}
-        for b in kb:                                    # a revision (8-R1) stands for its bill
-            n = bill_no(b.label)
-            by_no[n if n is not None else b.seq] = b
+        for b in kb:                                    # a revision (8-R1) stands for its bill - the latest one that
+            n = label_no(b.label)                       # counts; a revision still in Draft does not hide the bill
+            n = n if n is not None else b.seq
+            if b.status in COUNTED or n not in by_no or by_no[n].status not in COUNTED:
+                by_no[n] = b
         used = set()
-        for n, desc, sub, rec, amt, pend in _pay_rows(db, latest):
-            if n is None or sub in (None, "") or (isinstance(sub, str) and sub.strip() in ("-", "")):
+        lines = {}
+        for x in _pay_rows(db, latest):                 # one line per bill: "IPA 08" then "IPA 08-R1" -> the revision
+            if x[0] is not None:
+                lines[x[0]] = x
+        for n, desc, sub, rec, amt, pend in lines.values():
+            if sub in (None, "") or (isinstance(sub, str) and sub.strip() in ("-", "")):
                 continue                                # not submitted (or not a bill: advance, mobilisation)
             d = _date(sub)
             b = by_no.get(n)
-            if b is not None and b.id == latest.id:
-                continue
+            if b is not None and (b.id == latest.id or b.status not in COUNTED):
+                continue                                # still a Draft / Returned / Awaiting approval: not submitted
             a = _num(amt)
-            if pend:
+            if b is not None and b.status == "Paid":
+                pending = False
+            elif pend:
                 pending = True
             elif rec in (None, "") or (isinstance(rec, str) and not rec.strip()):
                 pending = not (isinstance(amt, str) and amt.strip() and a is None)   # "Paid against Bill IPA03"
@@ -174,7 +218,7 @@ def ledger(db, project_id, bills=None):
                         "submitted": d.isoformat() if d else None, "status": "Pending" if pending else "Received",
                         "due": due, "owed": due if pending else 0.0, "latest_id": latest.id})
         for b in kb:                                    # bills of the app no later bill lists yet (the latest one)
-            n = bill_no(b.label)
+            n = label_no(b.label)
             if b.id in used or b.status not in COUNTED or by_no.get(n if n is not None else b.seq) is not b:
                 continue
             d = b.issue_date or (b.created_at.date() if b.created_at else None)
