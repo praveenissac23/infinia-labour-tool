@@ -1486,7 +1486,7 @@ async def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends
         watch.login_new_device(db, models, user, _where_from(request))
     except Exception:
         db.rollback()
-    maybe_create_auto_backup(db)
+    start_auto_backup()          # the day's backup in the background: the sign-in (and everyone else) never waits for it
     return schemas.TokenResponse(access_token=token, username=user.username,
                                   role=user.role, full_name=user.full_name)
 
@@ -4414,6 +4414,32 @@ def _todays_routine_backup(db: Session):
               .filter(models.Backup.trigger.in_(ROUTINE_TRIGGERS),
                       func.date(models.Backup.created_at) == _dubai_today())
               .first())
+
+_AUTO_BACKUP_LOCK = threading.Lock()
+
+
+def start_auto_backup():
+    """The day's automatic backup, on its own thread with its own connection (13/12/2026). It used to run inside the
+    first sign-in of the day: about 110 seconds in which the one worker answered nobody - the app showed "Working
+    offline" to everyone (12/12 and 13/12). One at a time; a second sign-in meanwhile does not start another."""
+    if not _AUTO_BACKUP_LOCK.acquire(blocking=False):
+        return
+
+    def run():
+        db_ = SessionLocal()
+        try:
+            maybe_create_auto_backup(db_)
+        except Exception as e:
+            db_.rollback()
+            print(f"auto backup failed: {e}", flush=True)
+        finally:
+            db_.close()
+            _AUTO_BACKUP_LOCK.release()
+    try:
+        threading.Thread(target=run, name="auto-backup", daemon=True).start()
+    except Exception:
+        _AUTO_BACKUP_LOCK.release()
+
 
 def maybe_create_auto_backup(db: Session):
     """
