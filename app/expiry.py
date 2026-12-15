@@ -28,12 +28,12 @@ from database import get_db, SessionLocal, Base, engine
 
 router = APIRouter()
 MILESTONES = {90, 30, 14, 7, 3, 1, 0}
-REQUIRED = [("eid", "Emirates ID"), ("visa", "Visa / labour card"), ("passport", "Passport")]
-# Visa, labour card and Emirates ID are renewed as one process by the PRO:
-# one reminder for the three, one "Mark started" for the three.
-GROUP = ("visa", "labour_card", "eid")
-GROUP_LABEL = "Visa, labour card & Emirates ID"
-GROUP_NAMES = {"visa": "Visa", "labour_card": "Labour card", "eid": "Emirates ID"}
+REQUIRED = [("visa", "Visa / EID"), ("passport", "Passport")]
+# Visa and Emirates ID are one document with one expiry (owner 15/12/2026): one reminder, one "Mark started", one
+# new date. A record saved earlier as "eid" counts as it. The labour card is tracked on its own, its own reminder.
+GROUP = ("visa", "eid")
+GROUP_LABEL = "Visa / EID"
+GROUP_NAMES = {"visa": "Visa / EID", "eid": "Visa / EID"}
 
 
 class ExpiryStarted(Base):
@@ -135,7 +135,7 @@ def _items(db):
 def missing_people(db):
     have = {}
     for d in db.query(models.EmployeeDocument).all():
-        k = "visa" if d.kind == "labour_card" else d.kind
+        k = "visa" if d.kind == "eid" else d.kind
         have.setdefault(d.employee_id, set()).add(k)
     out = []
     today = M._dubai_today()
@@ -300,7 +300,7 @@ def _find(db, payload):
 
 
 def _years(kind):
-    return 2 if kind in GROUP else 1
+    return 2 if kind in GROUP or kind == "labour_card" else 1
 
 
 @router.get("/employees/expiry/close")
@@ -318,9 +318,13 @@ def close_info(type: str = "", id: int = 0, db: Session = Depends(get_db), user:
         out.append({"id": x["id"], "kind": x.get("kind", ""), "what": GROUP_NAMES.get(x.get("kind"), x["what"]),
                     "expires_on": x["expires_on"], "suggest": sug.isoformat()})
     grouped = item["type"] == "person" and item.get("kind") in GROUP
+    if grouped and len(out) > 1:                 # a visa and an EID kept apart earlier: one line, one common new date
+        out = [dict(out[0], ids=[x["id"] for x in out],
+                    suggest=max(x["suggest"] for x in out), expires_on=min(x["expires_on"] for x in out))]
     if grouped:
         have = {x["kind"] for x in out}
-        out += [{"id": f"new:{k}", "kind": k, "what": GROUP_NAMES[k], "expires_on": "", "suggest": ""} for k in GROUP if k not in have]
+        if not have & set(GROUP):
+            out.append({"id": "new:visa", "kind": "visa", "what": GROUP_LABEL, "expires_on": "", "suggest": ""})
         order = {k: n for n, k in enumerate(GROUP)}
         out.sort(key=lambda x: order.get(x["kind"], 9))
     return {"who": item["who"], "what": GROUP_LABEL if grouped else item["what"], "type": item["type"], "docs": out}
@@ -332,6 +336,11 @@ def close(payload: dict = Body(...), db: Session = Depends(get_db), user: models
     A date left as it was is left alone; a document not on file is added if a date is typed."""
     item, members = _find(db, payload)
     dates = {str(k): v for k, v in (payload.get("dates") or {}).items()}
+    if item["type"] == "person" and item.get("kind") in GROUP:     # Visa / EID: one common date for all its records
+        common = next((dates[str(x["id"])] for x in members if dates.get(str(x["id"]))), None)
+        if common:
+            for x in members:
+                dates[str(x["id"])] = common
     new, changes = {}, []
     for x in members:
         raw = dates.get(str(x["id"]))
@@ -340,8 +349,10 @@ def close(payload: dict = Body(...), db: Session = Depends(get_db), user: models
         old = M._as_date(x["expires_on"])
         if not d:
             raise HTTPException(status_code=400, detail=f"Type the new expiry date for the {name}.")
-        if d < old:
-            raise HTTPException(status_code=400, detail=f"The new {name} date cannot be before the old one ({M._dmy(old)}).")
+        grp = item["type"] == "person" and item.get("kind") in GROUP and len(members) > 1
+        floor = min(M._as_date(m["expires_on"]) for m in members) if grp else old    # one common date: not before the earliest
+        if d < floor:
+            raise HTTPException(status_code=400, detail=f"The new {name} date cannot be before the old one ({M._dmy(floor)}).")
         if d != old:
             new[x["id"]] = d; changes.append(f"{name} {x['expires_on']} -> {d.isoformat()}")
     adds = {}

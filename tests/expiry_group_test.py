@@ -28,56 +28,51 @@ v = add("G-1", "visa", 7); lc = add("G-1", "labour_card", 8); e = add("G-1", "ei
 iv = add("G-2", "visa", 2); ie = add("G-2", "eid", 400)           # his EID is good for another year
 
 s = SessionLocal()
+# Visa / EID is one document (15/12/2026): a visa and an EID kept apart earlier read as one line; the labour card
+# is reminded on its own
 its = [i for i in expiry.notice_items(s) if i["who"].startswith("G-1")]
 grp = [i for i in its if i["what"] == expiry.GROUP_LABEL]
-ck("Eric: visa, labour card and EID on ONE line", len(grp) == 1 and grp[0]["days_left"] == 7, its)
-ck("passport stays its own line", any(i["what"] == "Passport" for i in its) and len(its) == 2, its)
+ck("Eric: visa and EID on ONE line 'Visa / EID'", expiry.GROUP_LABEL == "Visa / EID" and len(grp) == 1 and grp[0]["days_left"] == 7, its)
+ck("labour card and passport each their own line", sorted(i["what"] for i in its) == ["Labour card", "Passport", "Visa / EID"], its)
 ian = [i for i in expiry.notice_items(s) if i["who"].startswith("G-2")]
 ck("Ian: visa and EID on one line even with the EID a year away", len(ian) == 1 and ian[0]["what"] == expiry.GROUP_LABEL and ian[0]["days_left"] == 2, ian)
 mail = expiry.mail_body(s)[1]
-ck("morning email: Eric's three as one line", mail.count("G-1 ERIC MAMBO: " + expiry.GROUP_LABEL) == 1 and "G-1 ERIC MAMBO: Labour card" not in mail, mail)
-ck("the count treats the three as one", expiry.summary(s)["badge"] == 3, expiry.summary(s)["badge"])  # Eric group, Eric passport, Ian visa
+ck("morning email: Eric's Visa / EID once", mail.count("G-1 ERIC MAMBO: " + expiry.GROUP_LABEL) == 1, mail)
+sm = expiry.summary(s)
+ck("the counts: this week Eric Visa / EID, passport, Ian Visa / EID; this month Eric's labour card on its own",
+   sm["week"] == 3 and sm["month"] == 1 and any(i["what"] == "Labour card" for i in expiry._items(s) if i["who"].startswith("G-1")), sm)
 
-r = c.post("/employees/expiry/started", headers=H, json={"type": "person", "id": lc, "on": True})
-ck("Mark started on any one of the three", r.status_code == 200, r.text)
+r = c.post("/employees/expiry/started", headers=H, json={"type": "person", "id": e, "on": True})
+ck("Mark started on the EID", r.status_code == 200, r.text)
 st = {x["id"] for x in c.get("/employees/expiry/started", headers=H).json()["rows"]}
-ck("all three show Started", {v, lc, e} <= st and pp not in st, st)
+ck("visa and EID show Started, the labour card not", {v, e} <= st and lc not in st and pp not in st, st)
 s.close(); s = SessionLocal()
 its = [i for i in expiry.notice_items(s) if i["who"].startswith("G-1")]
-ck("no more reminder for the three; passport still reminded", [i["what"] for i in its] == ["Passport"], its)
+ck("no more reminder for Visa / EID; labour card and passport still reminded", sorted(i["what"] for i in its) == ["Labour card", "Passport"], its)
 b = [x for x in c.get("/notifications", headers=H).json()["notifications"] if x.get("kind") == "expiry"][0]
-ck("the bell leaves Eric's visa group out", "ERIC MAMBO (" + expiry.GROUP_LABEL not in b["detail"], b)
+ck("the bell leaves Eric's Visa / EID out", "ERIC MAMBO (" + expiry.GROUP_LABEL not in b["detail"], b)
 
-c.post("/employees/expiry/started", headers=H, json={"type": "person", "id": iv, "on": True})
-st = {x["id"] for x in c.get("/employees/expiry/started", headers=H).json()["rows"]}
-ck("Ian: started marks his visa and EID", iv in st and ie in st, st)
 x = c.get(f"/employees/expiry/close?type=person&id={iv}", headers=H).json()
-ck("Ian's Close pop-up: Visa, Labour card (not on file), Emirates ID", [d["what"] for d in x["docs"]] == ["Visa", "Labour card", "Emirates ID"] and x["docs"][1]["id"] == "new:labour_card", x)
-r = c.post("/employees/expiry/close", headers=H, json={"type": "person", "id": iv, "dates": {str(iv): D(730), str(ie): D(400), "new:labour_card": D(730)}})
+ck("Ian's Close pop-up: one Visa / EID line, one common date", [d["what"] for d in x["docs"]] == ["Visa / EID"] and sorted(x["docs"][0]["ids"]) == sorted([iv, ie]), x)
+r = c.post("/employees/expiry/close", headers=H, json={"type": "person", "id": iv, "dates": {str(iv): D(730)}})
 docs = [d for d in c.get("/employees/documents", headers=H).json()["rows"] if d["emp_no"] == "G-2"]
-ck("visa renewed, EID left as it was, labour card added", r.status_code == 200 and {d["kind"]: d["expires_on"] for d in docs} == {"visa": D(730), "eid": D(400), "labour_card": D(730)}, (r.text, docs))
-
-# visa renewed first, EID still in process: stays quiet
-c.post("/employees/documents", headers=H, json={"id": v, "emp_no": "G-1", "kind": "visa", "number": "v2", "expires_on": D(730)})
-s.close(); s = SessionLocal()
-ck("visa renewed, EID still in process: still no reminder", not any(i["who"].startswith("G-1") and i["kind"] in expiry.GROUP and i["days_left"] <= 90 for i in expiry.notice_items(s)))
-c.post("/employees/expiry/started", headers=H, json={"type": "person", "id": e, "on": False})
-st = {x["id"] for x in c.get("/employees/expiry/started", headers=H).json()["rows"]}
-ck("undo takes the mark off the group", lc not in st and e not in st, st)
+ck("renewed: visa and EID both get the common date", r.status_code == 200 and {d["kind"]: d["expires_on"] for d in docs} == {"visa": D(730), "eid": D(730)}, (r.text, docs))
+r = c.post("/employees/expiry/close", headers=H, json={"type": "person", "id": iv, "dates": {str(iv): D(1)}})
+ck("a common date before the old one is refused", r.status_code == 400, r.text)
 s.close()
 
-# ---- Close: set new expiry, or delete the entry ----
+# ---- the labour card: its own Close, its own date ----
 x = c.get(f"/employees/expiry/close?type=person&id={lc}", headers=H).json()
-ck("Close pop-up: always Visa, Labour card, Emirates ID", [d["what"] for d in x["docs"]] == ["Visa", "Labour card", "Emirates ID"] and sorted(d["id"] for d in x["docs"]) == sorted([v, lc, e]), x)
+ck("labour card Close pop-up: the labour card alone, 2 years on", [d["what"] for d in x["docs"]] == ["Labour card"] and x["docs"][0]["suggest"][:4] == str(int(D(8)[:4]) + 2), x)
 r = c.post("/employees/expiry/close", headers=H, json={"type": "person", "id": lc, "dates": {str(lc): D(5)}})
 ck("a date before the old one is refused", r.status_code == 400, r.text)
 c.post("/employees/expiry/started", headers=H, json={"type": "person", "id": lc, "on": True})
-r = c.post("/employees/expiry/close", headers=H, json={"type": "person", "id": lc, "dates": {str(v): D(730), str(lc): D(731), str(e): D(732)}})
-ck("Set new expiry: labour card and EID saved, visa unchanged left alone", r.status_code == 200 and r.json()["n"] == 2, r.text)
+r = c.post("/employees/expiry/close", headers=H, json={"type": "person", "id": lc, "dates": {str(lc): D(731)}})
+ck("labour card renewed on its own", r.status_code == 200 and r.json()["n"] == 1, r.text)
 docs = {d["id"]: d for d in c.get("/employees/documents", headers=H).json()["rows"]}
-ck("new dates on file", docs[lc]["expires_on"] == D(731) and docs[e]["expires_on"] == D(732), (docs[lc], docs[e]))
+ck("new date on file; Visa / EID untouched", docs[lc]["expires_on"] == D(731) and docs[v]["expires_on"] == D(7), (docs[lc], docs[v]))
 st = {x["id"] for x in c.get("/employees/expiry/started", headers=H).json()["rows"]}
-ck("started mark cleared on close", lc not in st and e not in st, st)
+ck("started mark cleared on close", lc not in st, st)
 r = c.post("/employees/expiry/remove", headers=H, json={"type": "person", "id": pp})
 docs = {d["id"] for d in c.get("/employees/documents", headers=H).json()["rows"]}
 ck("Delete entry: the passport is gone", r.status_code == 200 and pp not in docs and lc in docs, r.text)

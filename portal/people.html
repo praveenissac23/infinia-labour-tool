@@ -865,7 +865,7 @@ function renderFile() {
     <div class="subtabs">${SECTIONS.map(([k, l]) => `<button class="${k === P.section ? "on" : ""}" data-section="${k}" onclick="setSection('${k}')">${l}</button>`).join("")}</div>${body}`;
   // Arrived from the Expiry Reminder: the document asked about, lit up.
   if (P.section === "documents" && P.focusDoc && P.focusFor === p.emp_no) {
-    const same = k => k === P.focusDoc || (["visa", "labour_card"].includes(k) && ["visa", "labour_card"].includes(P.focusDoc));
+    const same = k => k === P.focusDoc || (["visa", "eid"].includes(k) && ["visa", "eid"].includes(P.focusDoc));
     const i = F.documents.findIndex(d => same(d.kind));
     const tr = i >= 0 ? box.querySelectorAll("tbody tr")[i] : null;
     if (tr) { tr.classList.add("focus"); setTimeout(() => tr.scrollIntoView({ block: "center", behavior: "smooth" }), 60); }
@@ -992,7 +992,7 @@ async function saveNew() {
 function openDoc(id) {
   const F = P.file; const kinds = F.document_kinds; const d = id ? F.documents.find(x => x.id === id) : null;
   P.editingDoc = d ? d.id : null;
-  const seg = document.getElementById("d-kind"); seg.dataset.opts = Object.entries(kinds).map(([k, l]) => `${k}:${l}`).join(","); segInit(seg); segSet(seg, d ? d.kind : "passport");
+  const seg = document.getElementById("d-kind"); seg.dataset.opts = Object.entries(kinds).map(([k, l]) => `${k}:${l}`).join(","); segInit(seg); segSet(seg, d ? (d.kind === "eid" ? "visa" : d.kind) : "visa");   // an Emirates ID saved earlier opens as Visa / EID
   document.getElementById("doc-title").textContent = (d ? "Edit " + d.kind_label : "New document") + " · " + F.person.name;
   setVal("d-number", d ? d.number : ""); setVal("d-issued_on", d ? d.issued_on : ""); setVal("d-expires_on", d ? d.expires_on : ""); setVal("d-notes", d ? d.notes : "");
   document.getElementById("doc-msg").textContent = ""; openDlg("dlg-doc");

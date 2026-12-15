@@ -808,7 +808,7 @@ def person_file(emp_no: str, db: Session = Depends(get_db), user: models.User = 
                         "total_salary": round(e.total_salary or 0, 2)},
            "documents": sorted((M._doc_dict(d, e) for d in docs.get(e.id, [])),
                                key=lambda r: r["expires_on"] or "9999"),
-           "document_kinds": M.DOC_KINDS,
+           "document_kinds": M.DOC_OFFER,
            "leave": leave_state(db, e, p, g, today),
            "leave_spells": sorted((_leave_dict(r, e, p, today) for r in db.query(models.LeaveRecord)
                                    .filter(models.LeaveRecord.employee_id == e.id).all()),

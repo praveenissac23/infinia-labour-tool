@@ -654,7 +654,7 @@ def read_iddoc(lines, flat):
     low = flat.lower()
     if not f.get("kind"):
         if re.search(r"identity card|emirates id|\bid number\b|784-\d{4}", low):
-            f["kind"] = "eid"
+            f["kind"] = "visa"                 # Visa / EID is one document (15/12/2026)
         elif re.search(r"residence|residency|entry permit|visa", low):
             f["kind"] = "visa"
         elif re.search(r"labou?r card|work permit|mohre|ministry of human resources", low):

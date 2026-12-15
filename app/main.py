@@ -12468,11 +12468,14 @@ def _as_date(v):
 # covers everyone rather than only the office - the exposure is mostly
 # on the labour side, by weight of numbers.
 
-DOC_KINDS = {"eid": "Emirates ID", "visa": "Visa / labour card",
+# Visa and Emirates ID are one document, one expiry, one reminder (owner 15/12/2026): "Visa / EID" (kind "visa").
+# Records saved earlier as "eid" read the same and count as it; the labour card is its own, with its own expiry.
+DOC_KINDS = {"visa": "Visa / EID", "eid": "Visa / EID",
              "passport": "Passport", "labour_card": "Labour card",
              "insurance": "Insurance", "contract": "Labour contract",
              "medical": "Medical fitness", "driving": "Driving licence",
              "certificate": "Certificate", "other": "Other document"}
+DOC_OFFER = {k: v for k, v in DOC_KINDS.items() if k != "eid"}     # the kinds a new document is picked from
 
 
 def _doc_dict(d, emp):
@@ -15422,8 +15425,8 @@ def _document_parts(db, within="-1", who="all", q=""):
     people = {}
     for x in d["rows"]:
         p = people.setdefault(x["employee_id"], {"x": x, "cols": {}, "other": []})
-        col = "visa" if x["kind"] == "labour_card" else x["kind"]
-        if col in ("eid", "visa", "passport"):
+        col = "visa" if x["kind"] == "eid" else x["kind"]            # Visa / EID one column, the labour card its own
+        if col in ("visa", "labour_card", "passport"):
             have = p["cols"].get(col)
             if not have or (x["days_left"] if x["days_left"] is not None else 10**6) < \
                            (have["days_left"] if have["days_left"] is not None else 10**6):
@@ -15456,8 +15459,8 @@ def _document_parts(db, within="-1", who="all", q=""):
         rows.append((soonest, x["emp_no"], {
             "Emp. Code": x["emp_no"], "Employee Name": x["name"],
             "Staff": "Office" if x["staff"] else "Labour",
-            "Emirates ID": cell(p["cols"].get("eid")),
-            "Visa / Labour Card": cell(p["cols"].get("visa")),
+            "Visa / EID": cell(p["cols"].get("visa")),
+            "Labour Card": cell(p["cols"].get("labour_card")),
             "Passport": cell(p["cols"].get("passport")),
             "Other": ", ".join(f"{o['kind_label']} {cell(o)}" for o in p["other"]) or "-",
             "Standing": DOC_STANDING[worst]}))

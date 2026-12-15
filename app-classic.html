@@ -3533,7 +3533,7 @@ try { if (!sessionStorage.getItem("infinia_token") && localStorage.getItem("infi
                 <table class="hr-grid">
                   <thead><tr>
                     <th style="width:8%;">Code</th><th class="txt" style="width:25%;">Name</th>
-                    <th style="width:15%;">Emirates ID</th><th style="width:15%;">Visa / Labour card</th>
+                    <th style="width:15%;">Visa / EID</th><th style="width:15%;">Labour card</th>
                     <th style="width:15%;">Passport</th><th class="txt" style="width:9%;">Other</th>
                     <th style="width:13%;">Standing</th>
                   </tr></thead>
@@ -16174,7 +16174,7 @@ async function odMore() {
     const when = n => n < 0 ? `<span class="od-pill red">expired ${-n} d ago</span>` : `<span class="od-pill ${n <= 7 ? "red" : "amber"}">in ${n} day${n === 1 ? "" : "s"}</span>`;
     E.innerHTML = `<div class="od-l">Expiring · next 30 days</div><div class="od-v ${ex.count ? (ex.expired ? "red" : "amb") : "grn"}" style="font-size:34px">${ex.count}</div><div class="od-s">${ex.count ? "documents to renew" + (ex.expired ? ` · ${ex.expired} already expired` : "") : "nothing to renew"}</div>`
       + (ex.company || []).map(c => row(esc(c.what), when(c.days))).join("")
-      + (ex.people ? row("Visas / Emirates IDs", `<span class="od-pill amber">${ex.people} ${ex.people === 1 ? "person" : "people"}</span>`, ex.people_first != null ? (ex.people_first < 0 ? "first one expired" : `first in ${ex.people_first} days`) : "") : "");
+      + (ex.people ? row("Visa / EID, labour cards, passports", `<span class="od-pill amber">${ex.people} ${ex.people === 1 ? "person" : "people"}</span>`, ex.people_first != null ? (ex.people_first < 0 ? "first one expired" : `first in ${ex.people_first} days`) : "") : "");
   } else E.style.display = "none";
 }
 // the owner's dashboard: the cash forecast's three tanks, small - what is left in the bank at the end of each month
@@ -16985,7 +16985,7 @@ async function loadHrScreen() {
     `<option value="">All companies</option>` + opts;
   expFillKinds();
   if (false) document.getElementById("hr-doc-kind").innerHTML = Object.entries({
-    eid: "Emirates ID", visa: "Visa / labour card", passport: "Passport",
+    visa: "Visa / EID", passport: "Passport",
     labour_card: "Labour card", insurance: "Insurance", contract: "Labour contract",
     medical: "Medical fitness", driving: "Driving licence", certificate: "Certificate"
   }).map(([k, v]) => `<option value="${k}">${v}</option>`).join("") + `<option value="custom">Other - type the name</option>`;
@@ -19453,7 +19453,7 @@ function expFillKinds() {
   const k = document.getElementById("hr-doc-kind");
   if (!k || k.options.length) return;
   k.innerHTML = Object.entries({
-    eid: "Emirates ID", visa: "Visa / labour card", passport: "Passport",
+    visa: "Visa / EID", passport: "Passport",
     labour_card: "Labour card", insurance: "Insurance", contract: "Labour contract",
     medical: "Medical fitness", driving: "Driving licence", certificate: "Certificate"
   }).map(([v, t]) => `<option value="${v}">${t}</option>`).join("") + `<option value="custom">Other - type the name</option>`;
@@ -19634,7 +19634,7 @@ async function expMarkStarted(type, id, on, how) {
     if (box && box.style.display !== "none" && +box.dataset.id === id) (type === "person" ? hrEditDoc : hrEditExpiry)(id);
     expMsg("ok", how === "hold" ? "On hold - not renewing. It stays on the list with no reminders; Renew now brings it back."
                : how === "renew" ? "Back to normal - its reminders are on again."
-               : on ? "Marked started - no more reminders for it until the new date is entered (visa, labour card and Emirates ID go together)." : "Reminders back on for it.");
+               : on ? "Marked started - no more reminders for it until the new date is entered (visa and Emirates ID go together)." : "Reminders back on for it.");
     if (typeof expRefreshCards === "function") expRefreshCards();
     if (typeof loadNotifications === "function") loadNotifications();
   } catch (e) { expMsg("err", errText(e)); }
@@ -19666,10 +19666,10 @@ function renderDocuments() {
   for (const x of HR_DOCS) {
     const p = people[x.employee_id] = people[x.employee_id] ||
       { emp_no: x.emp_no, name: x.name, company: x.company, staff: x.staff, docs: {}, other: [] };
-    const col = x.kind === "labour_card" ? "visa" : x.kind;
-    if (["eid", "visa", "passport"].includes(col)) {
-      // Visa and labour card share a column, as they do on the tracker;
-      // if both are on file the one expiring first is the one shown.
+    const col = x.kind === "eid" ? "visa" : x.kind;
+    if (["visa", "labour_card", "passport"].includes(col)) {
+      // Visa / EID is one document (a record saved earlier as Emirates ID counts as it); the labour card has its
+      // own column. If two are on file the one expiring first is shown.
       if (!p.docs[col] || (x.days_left ?? 1e9) < (p.docs[col].days_left ?? 1e9)) p.docs[col] = x;
     } else p.other.push(x);
   }
@@ -19695,7 +19695,7 @@ function renderDocuments() {
       <td>${escapeHtml(p.emp_no)}</td>
       <td class="txt">${staffFileLink(p)}<span class="sub">${p.staff ? "Office" : "Labour"}
         ${p.company ? " - " + escapeHtml(p.company) : ""}</span></td>
-      ${hrDocCell(p.docs.eid, p.emp_no, "eid")}${hrDocCell(p.docs.visa, p.emp_no, p.staff ? "visa" : "labour_card")}${hrDocCell(p.docs.passport, p.emp_no, "passport")}
+      ${hrDocCell(p.docs.visa, p.emp_no, "visa")}${hrDocCell(p.docs.labour_card, p.emp_no, "labour_card")}${hrDocCell(p.docs.passport, p.emp_no, "passport")}
       <td class="txt">${p.other.map(x => `<span class="hr-d hr-d-${x.status}" style="display:block; padding:1px 3px;"
           onclick="hrEditDoc(${x.id})">${escapeHtml(x.kind_label)}: ${hrDate(x.expires_on)}</span>`).join("") ||
           `<span class="hr-nil hr-d-add" style="display:block;" onclick="hrAddDoc('${escapeAttr(p.emp_no)}', 'custom')" title="Click to add another document">-</span>`}</td>
@@ -19714,14 +19714,14 @@ function expRenderMissing() {
   document.getElementById("hr-doc-count").textContent = `${rows.length} people with a document missing`;
   // Each cell opens its own document: a Missing one to add it, an "on
   // file" one to renew or correct what is there.
-  const kindOf = { "Emirates ID": "eid", "Visa / labour card": "visa", "Passport": "passport" };
+  const kindOf = { "Visa / EID": "visa", "Labour card": "labour_card", "Passport": "passport" };
   const onFile = (p, label) => {
     const k = kindOf[label];
-    return (HR_DOCS || []).find(d => d.emp_no === p.emp_no && (d.kind === k || (k === "visa" && d.kind === "labour_card")));
+    return (HR_DOCS || []).find(d => d.emp_no === p.emp_no && (d.kind === k || (k === "visa" && d.kind === "eid")));
   };
   const cell = (p, label) => {
     if (p.missing.includes(label))
-      return `<td class="hr-d hr-d-expired hr-d-add" onclick="hrAddDoc('${escapeAttr(p.emp_no)}', '${label === "Visa / labour card" && !p.staff ? "labour_card" : kindOf[label]}')" title="Click to add it">Missing</td>`;
+      return `<td class="hr-d hr-d-expired hr-d-add" onclick="hrAddDoc('${escapeAttr(p.emp_no)}', '${kindOf[label]}')" title="Click to add it">Missing</td>`;
     const d = onFile(p, label);
     return d ? `<td class="hr-nil hr-d-add" onclick="hrEditDoc(${d.id})" title="Click to renew or correct">on file</td>` : `<td class="hr-nil">on file</td>`;
   };
@@ -19729,7 +19729,7 @@ function expRenderMissing() {
     <tr>
       <td>${escapeHtml(p.emp_no)}</td>
       <td class="txt">${staffFileLink(p)}<span class="sub">${p.staff ? "Office" : "Labour"}${p.company ? " - " + escapeHtml(p.company) : ""}</span></td>
-      ${cell(p, "Emirates ID")}${cell(p, "Visa / labour card")}${cell(p, "Passport")}<td class="hr-nil hr-d-add" onclick="hrAddDoc('${escapeAttr(p.emp_no)}', 'custom')" title="Click to add another document">-</td>
+      ${cell(p, "Visa / EID")}${cell(p, "Labour card")}${cell(p, "Passport")}<td class="hr-nil hr-d-add" onclick="hrAddDoc('${escapeAttr(p.emp_no)}', 'custom')" title="Click to add another document">-</td>
       <td class="hr-d-expired">Missing</td></tr>`).join("") ||
     `<tr><td colspan="7" class="hr-nil" style="padding:14px;">Nobody is missing a document.</td></tr>`;
 }
@@ -19741,8 +19741,8 @@ function hrEditDoc(id) {
   if (!x) return;
   document.getElementById("hr-doc-emp").value = x.emp_no;
   const known = [...document.getElementById("hr-doc-kind").options].some(o => o.value === x.kind);
-  document.getElementById("hr-doc-kind").value = known ? x.kind : "custom";
-  document.getElementById("hr-doc-custom").value = known ? "" : x.kind_label;
+  document.getElementById("hr-doc-kind").value = x.kind === "eid" ? "visa" : known ? x.kind : "custom";   // saved as Emirates ID: now Visa / EID
+  document.getElementById("hr-doc-custom").value = known || x.kind === "eid" ? "" : x.kind_label;
   hrDocKindChanged();
   document.getElementById("hr-doc-number").value = x.number || "";
   document.getElementById("hr-doc-issued").value = x.issued_on || "";
@@ -19861,18 +19861,16 @@ async function loadAllDocs() {
   await expLoadStarted();
   renderAllDocs(); expDrawCards();
 }
-// Visa, labour card and Emirates ID are one renewal: one line a man.
-const EXP_GROUP = ["visa", "labour_card", "eid"];
+// Visa / EID is one document, one renewal: one line a man (a record saved earlier as Emirates ID counts as it).
+// The labour card is reminded on its own (owner 15/12/2026).
+const EXP_GROUP = ["visa", "eid"];
 function expClubVisa(rows) {
   const by = {}, out = [];
   rows.forEach(r => (EXP_GROUP.includes(r.kind) && r.days_left !== null ? (by[r.emp] = by[r.emp] || []).push(r) : out.push(r)));
-  const NM = { visa: "Visa", labour_card: "Labour card", eid: "Emirates ID" };
   Object.values(by).forEach(g => {
     g.sort((a, b) => a.days_left - b.days_left);
-    const miss = EXP_GROUP.filter(k => !g.some(x => x.kind === k)).map(k => `${NM[k]} not on file`);
-    out.push({ ...g[0], doc: "Visa, labour card & Emirates ID",
-      number: g.map(x => x.number).filter(Boolean).join(" / "),
-      parts: [...EXP_GROUP.filter(k => g.some(x => x.kind === k)).map(k => { const x = g.find(y => y.kind === k); return `${NM[k]} ${dmyShort(x.expires_on)}`; }), ...miss].join(", ") });
+    out.push({ ...g[0], doc: "Visa / EID", number: g.map(x => x.number).filter(Boolean).join(" / "),
+      parts: g.length > 1 ? "Two dates on file - one common date is set at renewal" : "" });
   });
   return out;
 }
