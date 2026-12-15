@@ -2374,12 +2374,13 @@ def build_lpo_pdf(po: dict):
             import main as _M
             # several lines / a long description: as typed, the material's size; a short note: small grey
             desc.append(P(_M.lpo_rich(_x(d2), "<br/>"), 8.5, leading=12) if _M.lpo_long_note(d2) else P(_M.lpo_fmt(_x(d2), pdf=True), 7.5, colour="#555555"))
+        ronly = _Mf.lpo_rate_only(l, po)        # quantity 0 with a rate: shown, not in the total (15/12/2026)
         data.append([P(i, 8.5, align=TA_CENTER), desc,
-                     P(_Mq.lpo_qty(qty), 8.5, align=TA_RIGHT),
+                     P("-" if ronly else _Mq.lpo_qty(qty), 8.5, align=TA_RIGHT),
                      P(_x(l.get("unit", "") or ""), 8.5, align=TA_CENTER),
                      P(f"{rate:,.2f}", 8.5, align=TA_RIGHT),
                      P(f"{taxpc:,.2f}", 8.5, align=TA_RIGHT),
-                     P(f"{amount:,.2f}", 8.5, align=TA_RIGHT)])
+                     P("Rate only" if ronly else f"{amount:,.2f}", 8.5, align=TA_RIGHT)])
     import main as _Mb
     _banner, _notes_left = _Mb.lpo_banner(po.get("notes"), po.get("open_lpo"))
     # OPEN LPO: a band of its own across the whole table at its foot (just above the totals), centred, bold
@@ -2629,8 +2630,14 @@ def build_lpo_excel(po: dict):
         # the quantity as typed (9.091 stays 9.091): at least 2 decimals, more when typed
         dq = len(f"{qty:.6f}".rstrip("0").partition(".")[2])
         ws.cell(row=r, column=3).number_format = "#,##0." + "0" * max(2, dq)
+        ronly_x = _Mx.lpo_rate_only(l, po)     # rate only: quantity 0 shown "-", the amount in words - SUM skips it
+        if ronly_x:
+            ws.cell(row=r, column=7).value = "Rate only"
+            ws.cell(row=r, column=3).number_format = '#,##0.00;-#,##0.00;"-"'
         for col in (5, 6, 7):
             ws.cell(row=r, column=col).number_format = "#,##0.00"
+        if ronly_x:
+            ws.cell(row=r, column=7).alignment = R
         ws.row_dimensions[r].height = (min(400, 14 * (desc.count("\n") + 1) + 6 + 14 * sum(len(x) // 60 for x in desc.split("\n")))
                                        if (l.get("description2") or "").strip() else 17)
     last_line = r

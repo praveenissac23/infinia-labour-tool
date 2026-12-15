@@ -100,6 +100,8 @@ def _body(db, o):
     v5, v0 = Z.vat_tax(db), Z.zero_tax(db)
     items = []
     for i, l in enumerate(o.lines):
+        if not (l.qty or 0):                 # a rate-only line (no quantity) is not part of the order's value
+            continue
         t = "" if no_vat else (v5 if round(l.tax_pct or 0, 2) == 5 else v0)
         if not t and not no_vat:
             raise Z.ZohoError(400, f"Zoho has no {'5% Standard Rate' if round(l.tax_pct or 0, 2) == 5 else 'Zero Rate'} tax - nothing sent")

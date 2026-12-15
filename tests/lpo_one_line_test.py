@@ -112,7 +112,7 @@ ck('...one rate for all of them, taken before totals, the Combined box and savin
 ck('...each site\'s quantity is typed in the Combined LPO box', 'class="cmb-qty"' in page and 'onchange="lpoCmbQty(${i}, this.value)"' in page)
 ck('...only on a Combined LPO, and "show separately" puts the rows back', 'if (!lpoCmbOn()) return;' in page and 'function lpoUngroup(i)' in page and '>show separately</a>' in page)
 ck('...the same material asked by two or more sites switches Combined on by itself', 'if (sameForSites && !lpoCmbOn())' in page)
-ck('what is saved is every line, as before (nothing merged on the way to the server)', 'const lines = lpoLines\n    .filter(l => (l.description || "").trim() && (parseFloat(l.qty) || 0) > 0)' in page)
+ck('what is saved is every line, as before (nothing merged on the way to the server)', 'const lines = lpoLines\n    .filter(l => (l.description || "").trim() && ((parseFloat(l.qty) || 0) > 0 || (!l.grp && (parseFloat(l.rate) || 0) > 0)))' in page)
 ck('the built page carries it (python3 deploy/build_temporary_pages.py)', 'lpoGrpSync' in open('../app.html', encoding='utf-8').read())
 print("\nALL PASS" if not FAIL else f"\n{len(FAIL)} FAILED")
 sys.exit(1 if FAIL else 0)

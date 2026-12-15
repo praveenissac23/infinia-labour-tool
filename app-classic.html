@@ -15148,6 +15148,8 @@ function lpoGrpSync() {
   });
 }
 function lpoRowQty(i) { return lpoGrpOf(i).reduce((s, k) => s + (parseFloat(lpoLines[k].qty) || 0), 0); }
+// A rate with no quantity: "Rate only" - printed, counted in no total (15/12/2026)
+function lpoAmtText(i) { const l = lpoLines[i]; if (lpoOpenOn()) return money(0); return l && !(parseFloat(l.qty) || 0) && (parseFloat(l.rate) || 0) > 0 && !(l.grp && !lpoGrpHidden(i)) ? "Rate only" : money(lpoRowAmt(i)); }
 function lpoRowAmt(i) { const l = lpoLines[i]; return l && l.grp && !lpoGrpHidden(i) ? lpoRowQty(i) * (parseFloat(l.rate) || 0) : (parseFloat(l.qty) || 0) * (parseFloat(l.rate) || 0); }
 function lpoUngroup(i) { lpoGrpOf(i).forEach(k => { lpoLines[k].solo = true; delete lpoLines[k].grp; }); renderLpoLines(); }
 function lpoCmbQty(i, v) { if (!lpoLines[i]) return; lpoLines[i].qty = v; renderLpoLines(); }
@@ -15261,7 +15263,7 @@ function paintLpoLine(i) {
       </div>`;
   }
   const amt = row.querySelector(".lpo-amt"), last = row.querySelector(".lpo-last");
-  if (amt) amt.textContent = money(lpoOpenOn() ? 0 : lpoRowAmt(i));
+  if (amt) amt.textContent = lpoAmtText(i);
   if (last) last.innerHTML = lastCell;
 }
 
@@ -15444,7 +15446,7 @@ function renderLpoLines() {
       <td><input type="text" value="${esc(l.unit)}" class="lpo-unit" oninput="onLpoLineField(${i}, 'unit', this.value)" style="width:100%;"></td>
       <td><input type="text" inputmode="decimal" value="${esc(l.rate)}" oninput="onLpoLineField(${i}, 'rate', this.value)" style="width:100%; text-align:right;"></td>
       <td><input type="text" inputmode="decimal" value="${esc(l.tax_pct)}" oninput="onLpoLineField(${i}, 'tax_pct', this.value)" style="width:100%; text-align:right;"></td>
-      <td class="lpo-amt" style="text-align:right;">${money(lpoOpenOn() ? 0 : qty * rate)}</td>
+      <td class="lpo-amt" style="text-align:right;" ${!lpoOpenOn() && !qty && rate > 0 ? 'title="Quantity 0 with a rate: printed as Rate only, not in the total"' : ""}>${!lpoOpenOn() && !qty && rate > 0 ? "Rate only" : money(lpoOpenOn() ? 0 : qty * rate)}</td>
       <td class="lpo-last" style="text-align:left;"></td>
       <td style="text-align:center;"><input type="checkbox" class="lpo-svc" title="Service - no stock, cost to the site"${lpoLineService(l) ? " checked" : ""} onchange="lpoLines[${i}].service = this.checked"></td>
       <td><button class="btn btn-gray" onclick="removeLpoLine(${i})">&times;</button></td>
@@ -15766,7 +15768,7 @@ function lpoOpenOn() { const c = document.getElementById("lpo-open"), on = !!(c 
   const b = document.getElementById("lpo-open-box"); if (b) b.classList.toggle("on", on); return on; }
 // an open LPO: the rates stay, every amount on the lines shows 0
 function lpoAmtsDraw() {
-  document.querySelectorAll(".lpo-amt").forEach((td, i) => { const l = lpoLines[i]; if (l) td.textContent = money(lpoOpenOn() ? 0 : lpoRowAmt(i)); }); }
+  document.querySelectorAll(".lpo-amt").forEach((td, i) => { const l = lpoLines[i]; if (l) td.textContent = lpoAmtText(i); }); }
 function renderLpoTotals() {
   lpoGrpSync();
   const open = lpoOpenOn();
@@ -15800,7 +15802,7 @@ async function saveLpo() {
   const tab = lpoEditingId ? null : window.open("", "_blank");
   lpoGrpSync();
   const lines = lpoLines
-    .filter(l => (l.description || "").trim() && (parseFloat(l.qty) || 0) > 0)
+    .filter(l => (l.description || "").trim() && ((parseFloat(l.qty) || 0) > 0 || (!l.grp && (parseFloat(l.rate) || 0) > 0)))   // a rate with no quantity (not a combined site row): Rate only
     .map(l => ({ item_id: l.item_id, description: l.description.trim(), description2: (l.description2 || "").trim(),
                  qty: parseFloat(l.qty) || 0, unit: l.unit || "", rate: parseFloat(l.rate) || 0,
                  tax_pct: parseFloat(l.tax_pct) || 0, cost_to: lpoCmbOn() ? (l.cost_to || "") : "",

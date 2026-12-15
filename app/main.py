@@ -9255,6 +9255,14 @@ def lpo_round_off(o):
         return 0.0
 
 
+def lpo_rate_only(l, o=None):
+    """A line with a rate but no quantity (15/12/2026): an agreed rate for work to be ordered later - printed with
+    its rate, quantity "-" and "Rate only" for the amount, and (quantity 0) counted in no total, no VAT, no Zoho."""
+    g = (lambda k: l.get(k)) if isinstance(l, dict) else (lambda k: getattr(l, k, None))
+    is_open = (o.get("open_lpo") if isinstance(o, dict) else lpo_open(o)) if o is not None else False
+    return not is_open and not float(g("qty") or 0) and float(g("rate") or 0) > 0
+
+
 def lpo_total(o):
     """What the order comes to: net after discount + VAT + round off - every place an LPO total is shown."""
     net, vat = _lpo_net_vat(o)
