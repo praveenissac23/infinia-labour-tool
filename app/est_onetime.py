@@ -468,6 +468,38 @@ def nonrec_advance(SessionLocal, lpo=NONREC_LPO):
         db.close()
 
 
+STORE_MOBILE = ("050 154 3164", ("0566826227", "94039202"))   # the store keeper's number (owner 15/12/2026)
+
+
+def store_mobile(SessionLocal, new=STORE_MOBILE[0], old=STORE_MOBILE[1]):
+    """The LPO's contact number for the store keeper came from the engineer list and the Store site, which held an
+    old number (and a short one). The right one is put there - matched by the old numbers, not by a name - so every
+    new LPO brings it by itself. Once."""
+    import re as _re
+    key = "store_mobile_20261215"
+    db = SessionLocal()
+    try:
+        if db.query(models.Setting).filter(models.Setting.key == key).first():
+            return
+        dig = lambda m: _re.sub(r"\D", "", m or "")
+        hit = lambda m: dig(m) and any(dig(m).endswith(o.lstrip("0")) for o in old)
+        done = []
+        for e in db.query(models.Engineer).all():
+            if hit(e.mobile):
+                done.append(f"engineer list {e.name}: {e.mobile}"); e.mobile = new
+        for st in db.query(models.Site).all():
+            if hit(st.incharge_mobile):
+                done.append(f"site {st.code} in-charge {st.incharge}: {st.incharge_mobile}"); st.incharge_mobile = new
+        db.add(models.AuditLog(action="engineer_saved", details=f"Contact number set to {new} (was: {'; '.join(done) or 'nothing matched'})"))
+        db.add(models.Setting(key=key, value=json.dumps(done)))
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        _note(db, f"store keeper's number not set: {e}")
+    finally:
+        db.close()
+
+
 def run(SessionLocal):
     raida_groups(SessionLocal)
     abaad_whole(SessionLocal)
@@ -477,5 +509,6 @@ def run(SessionLocal):
     template_fees_strip(SessionLocal)
     vo908_v03(SessionLocal)
     nonrec_advance(SessionLocal)
+    store_mobile(SessionLocal)
     import visa
     visa.tidy_names(SessionLocal)
