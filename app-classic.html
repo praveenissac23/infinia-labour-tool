@@ -2215,6 +2215,8 @@ try { if (!sessionStorage.getItem("infinia_token") && localStorage.getItem("infi
   #screen-projpay .pc-btns { grid-area: b; justify-content: flex-end; }
   #screen-combine .card > .exp-btns { margin-top: 2px; }
   .btn.fab { box-shadow: 0 4px 14px rgba(192,57,43,.35); }
+.lpo-ro { display:flex; align-items:center; gap:3px; font-size:11px; color:#666; margin-top:3px; white-space:nowrap; cursor:pointer; }
+.lpo-ro input { margin:0; }
 </style>
 <script>
 // The menu as this login last saw it, drawn before anything else runs, so
@@ -15148,6 +15150,16 @@ function lpoGrpSync() {
   });
 }
 function lpoRowQty(i) { return lpoGrpOf(i).reduce((s, k) => s + (parseFloat(lpoLines[k].qty) || 0), 0); }
+// The "Rate only" tick under the quantity (16/12/2026): the line is shown with its rate but not ordered - the
+// quantity is kept aside (0 on the order), and comes back when the tick is taken off.
+function lpoRateOnly(i, on) {
+  const l = lpoLines[i]; if (!l) return;
+  if (on) {
+    if (!((parseFloat(l.rate) || 0) > 0)) { showStatus("lpo-status", "err", "Type the rate first - a rate-only line shows its rate."); renderLpoLines(); return; }
+    l._qty_before = l.qty; l.qty = 0;
+  } else l.qty = l._qty_before && parseFloat(l._qty_before) ? l._qty_before : 1;
+  renderLpoLines();
+}
 // A rate with no quantity: "Rate only" - printed, counted in no total (15/12/2026)
 function lpoAmtText(i) { const l = lpoLines[i]; if (lpoOpenOn()) return money(0); return l && !(parseFloat(l.qty) || 0) && (parseFloat(l.rate) || 0) > 0 && !(l.grp && !lpoGrpHidden(i)) ? "Rate only" : money(lpoRowAmt(i)); }
 function lpoRowAmt(i) { const l = lpoLines[i]; return l && l.grp && !lpoGrpHidden(i) ? lpoRowQty(i) * (parseFloat(l.rate) || 0) : (parseFloat(l.qty) || 0) * (parseFloat(l.rate) || 0); }
@@ -15442,7 +15454,10 @@ function renderLpoLines() {
       <td><div class="lpo-matw lpo-d2w"><textarea class="lpo-d2" rows="1"
             title="Printed under the material, exactly as typed. Enter = a new line. Enter twice = a blank gap. Pick words and press Aa for bold, italic, underline or a colour. A line starting with - or • prints as a point."
             oninput="onLpoLineField(${i}, 'description2', this.value); lpoGrow(this); lpoPrevUnder(this)">${String(l.description2 == null ? "" : l.description2).replace(/&/g, "&amp;").replace(/</g, "&lt;")}</textarea><button type="button" class="lpo-bbtn" onmousedown="event.preventDefault()" onclick="lpoFmtOpen(this, {box: this.previousElementSibling})" title="Pick words, then bold, italic, underline or a colour - as printed on the LPO">Aa</button></div><div class="lpo-fmtprev"${lpoFmtPrevText(l.description2) ? "" : " hidden"}>${lpoFmtPrevText(l.description2)}</div></td>
-      <td><input type="text" inputmode="decimal" value="${esc(l.qty)}" oninput="onLpoLineField(${i}, 'qty', this.value)" style="width:100%; text-align:right;"></td>
+      <td>${!lpoOpenOn() && !qty && rate > 0
+            ? `<input type="text" value="-" disabled style="width:100%; text-align:right;" title="Rate only - no quantity ordered">`
+            : `<input type="text" inputmode="decimal" value="${esc(l.qty)}" oninput="onLpoLineField(${i}, 'qty', this.value)" style="width:100%; text-align:right;">`}${lpoOpenOn() || (l.grp && !hid) ? "" :
+            `<label class="lpo-ro" title="Show this line's rate on the LPO without ordering it: quantity '-', amount 'Rate only', not in the sub total, VAT or total"><input type="checkbox"${!qty && rate > 0 ? " checked" : ""} onchange="lpoRateOnly(${i}, this.checked)"> Rate only</label>`}</td>
       <td><input type="text" value="${esc(l.unit)}" class="lpo-unit" oninput="onLpoLineField(${i}, 'unit', this.value)" style="width:100%;"></td>
       <td><input type="text" inputmode="decimal" value="${esc(l.rate)}" oninput="onLpoLineField(${i}, 'rate', this.value)" style="width:100%; text-align:right;"></td>
       <td><input type="text" inputmode="decimal" value="${esc(l.tax_pct)}" oninput="onLpoLineField(${i}, 'tax_pct', this.value)" style="width:100%; text-align:right;"></td>

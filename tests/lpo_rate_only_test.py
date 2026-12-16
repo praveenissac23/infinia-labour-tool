@@ -40,4 +40,7 @@ try:
 except Exception as e:
     ck("Zoho lines", False, e)
 db.close()
+page = open("../app-classic.html", encoding="utf-8").read()
+ck("the form has a 'Rate only' tick under the quantity that sets it to 0 and back", 'onchange="lpoRateOnly(${i}, this.checked)"> Rate only</label>' in page
+   and "function lpoRateOnly(i, on)" in page and "l._qty_before = l.qty; l.qty = 0;" in page)
 print("\nALL PASS" if not FAIL else f"\n{len(FAIL)} FAILED: {FAIL}"); sys.exit(1 if FAIL else 0)
