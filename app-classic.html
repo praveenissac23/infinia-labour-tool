@@ -3285,7 +3285,7 @@ try { if (!sessionStorage.getItem("infinia_token") && localStorage.getItem("infi
             <p style="font-size:12px; color:#888; margin:0 0 8px;">
               Approved by the office and not yet placed with anyone. Tick what goes to one supplier
               and press the button - the order is filled in for you.</p>
-            <div class="grid-wrap" style="max-height:38vh;">
+            <div class="grid-wrap" style="max-height:38vh;" data-nofit>
               <table>
                 <thead><tr>
                   <th style="width:4%;"><input type="checkbox" onchange="tickAllPending(this.checked)"></th>
@@ -14921,16 +14921,23 @@ function lpoClApply(force) {
   lpoClLast = key;
   lpoClDraw();
 }
+// Put HTML in a box only when it is different from what is there - the same thing written again on every key
+// pressed made the whole LPO page flicker while typing (18/12/2026).
+function lpoSetHtml(el, html) {
+  if (!el) return false;
+  if (el.__html === html && el.innerHTML === el.__dom) return false;   // same as we wrote, and nobody wrote over it since
+  el.innerHTML = html; el.__html = html; el.__dom = el.innerHTML; return true;
+}
 function lpoClDraw() {
   const el = document.getElementById("lpo-clsets"); if (!el) return;
   const active = lpoClActive(), auto = new Set(lpoClAuto()), ids = new Set(active.map(x => x.id));
   const stale = lpoTermsTyped && lpoClText(active) !== (document.getElementById("lpo-termstext").value || "");
   const esc = v => String(v == null ? "" : v).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-  el.innerHTML = active.map(x => `<span class="lpo-chip" title="${esc((x.clauses || []).join("\n"))}">${esc(x.name)} (${(x.clauses || []).length})${auto.has(x.id) && !x.always ? ' <i>from the lines</i>' : ""}<b data-cloff="${esc(x.id)}" title="Take these clauses off this order">&times;</b></span>`).join("")
+  if (!lpoSetHtml(el, active.map(x => `<span class="lpo-chip" title="${esc((x.clauses || []).join("\n"))}">${esc(x.name)} (${(x.clauses || []).length})${auto.has(x.id) && !x.always ? ' <i>from the lines</i>' : ""}<b data-cloff="${esc(x.id)}" title="Take these clauses off this order">&times;</b></span>`).join("")
     + `<select id="lpo-cladd" title="Put a clause set on this order"><option value="">+ Add a clause set</option>${lpoClSets.filter(x => !ids.has(x.id)).map(x => `<option value="${esc(x.id)}">${esc(x.name)} (${(x.clauses || []).length})</option>`).join("")}</select>`
     + (stale ? `<button type="button" class="btn btn-dark btn-sm" id="lpo-clupd" title="Rebuild the clauses from the sets (your typing in the box is replaced)">Update the clauses</button>` : "")
     + `<span style="flex:1"></span><button type="button" class="btn btn-dark btn-sm" id="lpo-clsave" title="Keep what is in the box as a clause set for next time">Save as a new clause set</button>`
-    + `<button type="button" class="btn btn-dark btn-sm" id="lpo-clman">Clause sets</button>`;
+    + `<button type="button" class="btn btn-dark btn-sm" id="lpo-clman">Clause sets</button>`)) return;   // unchanged: nothing redrawn
   el.querySelectorAll("[data-cloff]").forEach(b => b.onclick = () => { lpoClOn.delete(b.dataset.cloff); lpoClOff.add(b.dataset.cloff); lpoClApply(); });
   document.getElementById("lpo-cladd").onchange = e => { const v = e.target.value; if (!v) return; lpoClOff.delete(v); lpoClOn.add(v); lpoClApply(); };
   const u = document.getElementById("lpo-clupd"); if (u) u.onclick = () => lpoClApply(true);
@@ -15200,7 +15207,7 @@ function onLpoLineField(i, field, value) {
   if (field === "description") {
     lpoFmtSync(lpoLines[i]);                                   // the words picked out follow what is typed
     { const tr = document.querySelectorAll("#lpo-lines tr")[i], pv = tr && tr.querySelector(".lpo-fmtprev");
-      if (pv) { pv.hidden = !lpoLines[i].description_fmt; pv.innerHTML = lpoFmtPrev(lpoLines[i]); } }
+      if (pv) { const hd = !lpoLines[i].description_fmt; if (pv.hidden !== hd) pv.hidden = hd; lpoSetHtml(pv, lpoFmtPrev(lpoLines[i])); } }
     // Typed by hand rather than chosen, so the line no longer stands
     // for whichever material was picked before.
     lpoLines[i].item_id = null;
@@ -15571,24 +15578,27 @@ function materialMatches(text) {
 function showMatches(box, i) {
   if (!box) return;
   const hits = materialMatches(box.value);
-  closeMatchList();
-  if (!hits.length) return;
+  if (!hits.length) { closeMatchList(); return; }
+  // the open list is kept and only its rows change as letters are typed - taking it off the page and putting it
+  // back on every key made the screen flicker (18/12/2026)
+  const had = document.getElementById("lpo-match");
   matchFor = i; matchAt = -1;
-  const list = document.createElement("div");
+  const list = had || document.createElement("div");
   list.id = "lpo-match";
   list.className = "match-list";
-  list.innerHTML = hits.map((it, n) => `
+  lpoSetHtml(list, hits.map((it, n) => `
     <div class="match-row" data-n="${n}" data-id="${it.id}"
          onmousedown="pickMaterial(event, ${i}, ${it.id})"
          ontouchstart="matchTouchStart(event)"
          ontouchend="matchTouchEnd(event, ${i}, ${it.id})">
       <span class="match-name">${it.name}</span>
       <span class="match-meta">${it.code}${it.unit ? " \u00b7 " + it.unit : ""}</span>
-    </div>`).join("");
+    </div>`).join(""));
+  list.querySelectorAll(".match-row.on, .match-row.active").forEach(r => r.classList.remove("on", "active"));
   // Hung off the page rather than the cell. The materials table scrolls
   // inside its own box, and anything drawn inside a scrolling box is cut
   // off at its edge - which would have hidden most of the list.
-  document.body.appendChild(list);
+  if (!had) document.body.appendChild(list);
   matchBox = box;
   placeMatchList(box);
   watchMatchList();
@@ -15817,14 +15827,15 @@ function renderLpoTotals() {
   // Round off: after VAT, no VAT on it - the total then matches the supplier's invoice (and Zoho's Adjustment)
   const ro = open ? { v: 0 } : lpoRoundOff();
   const box = document.getElementById("lpo-roundoff");
-  if (box) { box.style.borderColor = ro.err ? "#C0392B" : ""; box.title = ro.err || ""; }
-  document.getElementById("lpo-totals").innerHTML = `
+  if (box) { const bc = ro.err ? "#C0392B" : ""; if (box.style.borderColor !== bc) box.style.borderColor = bc; if (box.title !== (ro.err || "")) box.title = ro.err || ""; }
+  // written only when a figure changed: rewriting it on every key pressed redrew the page each time (flicker, 18/12/2026)
+  lpoSetHtml(document.getElementById("lpo-totals"), `
     <div>Sub Total <strong style="margin-left:10px;">${money(sub)}</strong></div>
     ${disc ? `<div>Discount (${disc}%) <strong style="margin-left:10px;">- ${money(discount)}</strong></div>` : ""}
     <div>VAT <strong style="margin-left:10px;">${money(vat)}</strong></div>
     ${ro.err ? `<div style="color:#C0392B; font-size:12px;">${escapeHtml(ro.err)}</div>`
              : ro.v ? `<div>Round off <strong style="margin-left:10px;">${ro.v > 0 ? "+ " : "- "}${money(Math.abs(ro.v))}</strong></div>` : ""}
-    <div style="font-size:15px; margin-top:4px;">Total <strong style="margin-left:10px;">AED ${money(net + vat + (ro.err ? 0 : ro.v))}</strong></div>`;
+    <div style="font-size:15px; margin-top:4px;">Total <strong style="margin-left:10px;">AED ${money(net + vat + (ro.err ? 0 : ro.v))}</strong></div>`);
   if (lpoClSets.length) lpoClApply();          // a material on the lines brings its clauses
   if (lpoCmbOn()) renderLpoCombined();
 }
