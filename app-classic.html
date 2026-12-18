@@ -3391,7 +3391,7 @@ try { if (!sessionStorage.getItem("infinia_token") && localStorage.getItem("infi
                  down to a few letters. The table keeps a floor and the
                  wrapper scrolls sideways instead, so every column stays
                  usable rather than all of them being unusable. -->
-            <div class="grid-wrap">
+            <div class="grid-wrap" data-nofit>
               <table style="min-width:1000px;">
                 <thead><tr>
                   <th style="width:3%;">#</th>
@@ -3410,7 +3410,7 @@ try { if (!sessionStorage.getItem("infinia_token") && localStorage.getItem("infi
               </table>
             </div>
             <div class="form-row" style="margin-top:8px; gap:10px; align-items:center;">
-              <button class="btn btn-gray" onclick="addLpoLine()">Add line</button>
+              <button class="btn btn-gray" onclick="addLpoLine(null, true)">Add line</button>
               <div class="field"><label>Discount %</label><input type="text" id="lpo-discount" value="0" style="width:90px;" oninput="renderLpoTotals()"></div>
               <div class="field"><label>Round off</label><input type="text" id="lpo-roundoff" value="" placeholder="0.00" inputmode="decimal" style="width:90px;" oninput="renderLpoTotals()"></div>
               <div id="lpo-totals" style="margin-left:auto; text-align:right; font-size:13px;"></div>
@@ -6237,7 +6237,9 @@ function switchScreen(name) {
 // window (its rows scroll inside, headings and buttons stay in view) instead of stopping
 // at a fixed share of the screen height. Phones scroll the page as before.
 function fitGrids() {
-  const gs = [...document.querySelectorAll(".grid-wrap")].filter(g => g.offsetParent && !g.parentElement.closest(".grid-wrap")
+  // a form's own table (the LPO's lines) keeps its size: fitted to the window it grew and shrank with every scroll
+  // and every Add line - the page jumped and flickered (18/12/2026)
+  const gs = [...document.querySelectorAll(".grid-wrap:not([data-nofit])")].filter(g => g.offsetParent && !g.parentElement.closest(".grid-wrap")
     && !g.closest("[id$='-overlay'], [id$='-modal'], .zx-modal, .modal, .px-sheet, #modal"));
   document.querySelectorAll(".grid-wrap[data-mh]").forEach(g => { if (!gs.includes(g) && g.style.maxHeight !== g.dataset.mh) g.style.maxHeight = g.dataset.mh; });
   if (innerWidth <= 900) { gs.forEach(g => { if (g.dataset.mh !== undefined && g.style.maxHeight !== g.dataset.mh) g.style.maxHeight = g.dataset.mh; }); return; }
@@ -15108,10 +15110,19 @@ function onLpoSupplier() {
   if (s.payment_terms) document.getElementById("lpo-terms").value = s.payment_terms;
 }
 
-function addLpoLine(line) {
+function addLpoLine(line, byButton) {
   lpoLines.push(Object.assign({ item_id: null, description: "", description2: "", qty: "",
                                 unit: "", rate: "", tax_pct: 5, last: null }, line || {}));
   renderLpoLines();
+  // the new line is brought into view inside the lines box only - the page itself stays where it is
+  const rows = document.querySelectorAll("#lpo-lines tr"), tr = rows[rows.length - 1];
+  const wrap = tr && tr.closest(".grid-wrap");
+  if (wrap && byButton) {
+    const y = window.scrollY;
+    wrap.scrollTop = wrap.scrollHeight;
+    const box = tr.querySelector(".lpo-mat"); if (box) box.focus({ preventScroll: true });
+    if (window.scrollY !== y) window.scrollTo(0, y);
+  }
 }
 
 function removeLpoLine(i) {            // the one row of a material for several sites takes all its sites with it
@@ -15432,6 +15443,12 @@ function lpoGrow(t) { t.style.height = "auto"; const h = t.scrollHeight + 2; t.s
 // A full redraw. Only for lines coming or going - never while typing.
 function renderLpoLines() {
   const body = document.getElementById("lpo-lines");
+  // Redrawing every row (Add line, a tick, a removed line) emptied the table for a moment: the box shrank, the
+  // page and the lines' own scroll jumped and the screen flickered (18/12/2026). Hold the height and both scroll
+  // places through the redraw, then let go.
+  const wrap = body.closest(".grid-wrap"), keepTop = wrap ? wrap.scrollTop : 0, keepY = window.scrollY;
+  const tbl = body.closest("table");
+  if (tbl) tbl.style.minHeight = tbl.offsetHeight + "px";
   closeMatchList();
   lpoGrpSync();
   let shown = 0;
@@ -15480,6 +15497,9 @@ function renderLpoLines() {
   body.querySelectorAll("textarea.lpo-d2").forEach(lpoGrow);
   lpoLines.forEach((l, i) => paintLpoLine(i));
   renderLpoTotals();
+  if (wrap) wrap.scrollTop = keepTop;
+  if (Math.abs(window.scrollY - keepY) > 1) window.scrollTo(0, keepY);
+  if (tbl) tbl.style.minHeight = "";
 }
 
 // ---- The material suggestions ----------------------------------------
