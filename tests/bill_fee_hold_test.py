@@ -123,5 +123,7 @@ ck("next bill: the held fees are this bill's lines, 540.00", [x["desc"]["value"]
 ck("next bill: not claimed in earlier bills too", not any(x.get("desc") in ("DM inspection fee", "DEWA meter fee") for x in fe2["earlier"]), fe2["earlier"])
 r = c.post(f"{U}/fees/hold", headers=H, json={"claim": True})
 ck("once the next bill is made, Bill 12 cannot claim them as well", r.status_code == 400 and "later bill" in r.text, r.text[:200])
+r = c.post(f"{U2}/fees/hold", headers=H, json={"claim": False})
+ck("the latest bill can still switch", r.status_code == 200, r.text[:200])
 print("\nall passed" if not FAIL else f"\n{len(FAIL)} failed")
 sys.exit(1 if FAIL else 0)

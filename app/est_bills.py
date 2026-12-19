@@ -406,7 +406,7 @@ def bill_undo(bid: int, payload: dict = Body(default={}), db: Session = Depends(
         raise HTTPException(409, f"{(who.full_name or who.username) if who else 'Someone'} changed this after you. {'Redo' if redo else 'Undo'} anyway?")
     fmt = _get(db, EstBillFormat, b.format_id)
     inputs = _apply(_inputs(b), d, 1 if redo else 0)
-    if fees_held(_inputs(b)) and not fees_held(inputs) and _later_bill(db, b):
+    if fees_held(_inputs(b)) != fees_held(inputs) and _later_bill(db, b):
         raise HTTPException(400, HELD_LATER_MSG)
     model = _bill_model(fmt, inputs)
     inputs, values = _calc(model, inputs)
@@ -3189,12 +3189,13 @@ def _fee_held_row(model, inputs, sh, r):
     return bool(t) and t["head_row"] < r <= t["total_row"]
 
 
-HELD_LATER_MSG = ("A later bill was made from this one and claims these authority fees already - "
-                  "they cannot be claimed here as well. Remove the later bill first to claim them here.")
+HELD_LATER_MSG = ("A later bill was made from this one - whether this bill claims its authority fees is settled now "
+                  "(the later bill took them in, or not). Remove the later bill first to change it here.")
 
 
 def _later_bill(db, b):
-    return db.query(EstBill).filter(EstBill.format_id == b.format_id, EstBill.seq > (b.seq or 0)).count() > 0
+    return db.query(EstBill).filter(EstBill.project_id == b.project_id, *([EstBill.contract_id == b.contract_id] if b.contract_id else []),
+                                    EstBill.seq > (b.seq or 0)).count() > 0
 
 
 def fees_held(inputs):
@@ -3321,7 +3322,7 @@ def set_fee_hold(bid: int, payload: dict = Body(...), db: Session = Depends(get_
         inputs, values = _calc(model, inputs)
         return _bill_out(b, fmt, model, values, inputs, users, _sig_store(db))
     before = b.total_due or 0
-    if claim and _later_bill(db, b):
+    if _later_bill(db, b):
         raise HTTPException(400, HELD_LATER_MSG)
     if claim:
         inputs = unhold_fees(inputs)
