@@ -3016,6 +3016,8 @@ def add_line(bid: int, payload: dict = Body(...), db: Session = Depends(get_db),
     if kind == "line":                 # modelled on the nearest line above (or below, at the top of the table)
         above = [r for r in lines if r <= after]
         like = above[-1] if above else (lines[0] if lines else None)
+        if payload.get("like") is not None and int(payload["like"]) in lines:
+            like = int(payload["like"])            # a line picked to model it on (its look and row formulas)
         if like is None:
             raise HTTPException(400, "This table has no line to model the new one on.")
         zero = [c for c in (t["prev_c"], t.get("cur_c"), t["tot_c"]) if c]
@@ -3024,6 +3026,8 @@ def add_line(bid: int, payload: dict = Body(...), db: Session = Depends(get_db),
         vals0 = BE.calculate(model, inputs).get(sh, {})
         hs = [h["r"] for h in _heads(model, s, t, vals0, inputs, {}) if h["r"] <= after]
         like = hs[-1] if hs else (max([r for r in lines if r <= after] or lines[:1] or [after]))
+        if payload.get("like") is not None and int(payload["like"]) in [h["r"] for h in _heads(model, s, t, vals0, inputs, {})]:
+            like = int(payload["like"])            # a heading picked to model it on
         opts = {"kind": "head"}
     moved = BE.shift_inputs(inputs.get(sh) or {}, sh, at, 1)
     moved.setdefault("_rows", []).append([at, 1, [like], opts])
