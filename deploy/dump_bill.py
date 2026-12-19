@@ -16,7 +16,7 @@ code = sys.argv[1]
 p = db.query(E.EstProject).filter(E.EstProject.code == code).first()
 out = os.path.expanduser(f"~/dump_{code}.zip")
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-    meta = {"project": {"id": p.id, "code": p.code, "name": p.name}, "formats": [], "bills": []}
+    meta = {"project": {"id": p.id, "code": p.code, "name": getattr(p, "name", "")}, "formats": [], "bills": []}
     for f in db.query(EB.EstBillFormat).filter(EB.EstBillFormat.project_id == p.id).all():
         meta["formats"].append({"id": f.id, "name": f.name, "filename": f.filename, "role": f.role, "contract_id": f.contract_id, "checked": f.checked})
         if f.data:
