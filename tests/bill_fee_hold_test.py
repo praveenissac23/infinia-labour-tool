@@ -9,7 +9,7 @@ next bill brings them in as its own lines and adds them to its total. ON again: 
 import os, sys, io, re, subprocess, warnings
 warnings.filterwarnings("ignore")
 sys.path.insert(0, os.getcwd())
-X = "/tmp/claude-0/bills/fee-spares.xlsx"
+X = "/tmp/claude-0/bills/fee-spares-fh.xlsx"  # its own copy (made in parallel otherwise)
 if not os.path.exists(X):
     os.makedirs(os.path.dirname(X), exist_ok=True)
     subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "make_ipa_fee_spares.py"), X], check=True, capture_output=True)

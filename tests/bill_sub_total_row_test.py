@@ -7,7 +7,7 @@ twice (section value, line count and total due unchanged; 50% on a line moves th
 import os, sys, subprocess, warnings
 warnings.filterwarnings("ignore")
 sys.path.insert(0, os.getcwd())
-X = "/tmp/claude-0/bills/fee-spares.xlsx"
+X = "/tmp/claude-0/bills/fee-spares-st.xlsx"  # its own copy (made in parallel otherwise)
 if not os.path.exists(X):
     os.makedirs(os.path.dirname(X), exist_ok=True)
     subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "make_ipa_fee_spares.py"), X], check=True, capture_output=True)
