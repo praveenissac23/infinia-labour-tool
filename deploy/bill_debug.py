@@ -7,6 +7,7 @@ os.environ.setdefault("INFINIA_NO_SCHED", "1")
 os.environ.setdefault("INFINIA_NO_PUSH", "1")
 os.environ.setdefault("INFINIA_NO_MAIL", "1")
 sys.path.insert(0, os.getcwd())
+import main  # noqa: F401 - loads the app the way the server does (estimation imports main)
 import est_bills as EB, est_bills_engine as BE, estimation as E
 from database import SessionLocal
 
