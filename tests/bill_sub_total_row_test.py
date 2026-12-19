@@ -66,5 +66,11 @@ t = next(x for x in b["progress"] if x["sheet"] == SH)
 now = (ln["amount"] or 0) * 0.5
 ck("50% on a line: the total row's This month moves by it", abs((t["totals"][0]["now"] or 0) - now) < 0.02, (t["totals"][0], now))
 ck("50% on a line: the total due goes up once", b["total_due"] - due0 > 0 and abs((b["total_due"] - due0) - b["total_due"] + due0) < 1e-9 and b["total_due"] - due0 < now * 1.06 + 1, (b["total_due"], due0, now))
+# the file's own "TOTAL FOR SITE WORKS" under an item (913 MC Scope): not shown - only a total put in on the bill
+_s = {"cells": {}, "maxr": 20}
+_t = {"desc_c": 2, "amount_c": 6, "tot_c": 9}
+_v = {"5,6": 100.0, "6,2": "TOTAL FOR SITE WORKS", "6,6": 100.0}
+ck("the file's own total rows are not shown", EB._sub_totals(_s, _t, [{"r": 5}], [], _v, {}) == [], EB._sub_totals(_s, _t, [{"r": 5}], [], _v, {}))
+ck("one typed on the bill is", len(EB._sub_totals(_s, _t, [{"r": 5}], [], _v, {"6,2": "TOTAL FOR SITE WORKS"})) == 1)
 print("\nall passed" if not FAIL else f"\n{len(FAIL)} failed")
 sys.exit(1 if FAIL else 0)

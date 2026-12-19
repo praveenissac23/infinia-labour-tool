@@ -507,7 +507,7 @@ def _progress(model, values, inputs):
         _VI.flags(inputs, sh, lines, t)                  # a VO's lines: Awaiting approval / Absorbed / Omitted (04/12/2026)
         if sd:
             _parts(sd, t, lines, hds, vals)
-        out.append({"sheet": sh, "lines": lines, "hidden": not vis, "heads": hds, "totals": _sub_totals(sd, t, lines, hds, vals) if sd else [],
+        out.append({"sheet": sh, "lines": lines, "hidden": not vis, "heads": hds, "totals": _sub_totals(sd, t, lines, hds, vals, inputs.get(sh) or {}) if sd else [],
                     "editable": bool(sd) and bool(t.get("item_c") or t.get("desc_c")), "final": _final_row(sd, t, lines, vals) if sd else None})
     out.sort(key=lambda t: t["hidden"])                  # sheets the consultant hid (not printed) go last
     return out
@@ -516,7 +516,7 @@ def _progress(model, values, inputs):
 _SUBTOT = re.compile(r"^\s*(sub\s*-?\s*)?total\b", re.I)
 
 
-def _sub_totals(s, t, lines, heads, vals):
+def _sub_totals(s, t, lines, heads, vals, inp=None):
     """A total row among the lines (TOTAL - VARIATION ORDER - 05 under its items, 19/12/2026): shown on Work done in
     its place, read only - [{"r", "label", "amount", "prev", "now", "todate"}]. Never a line: it has no %, and the
     section is counted from the lines, so it is never counted twice."""
@@ -530,8 +530,9 @@ def _sub_totals(s, t, lines, heads, vals):
     num = lambda r, c: (lambda x: float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else None)(vals.get(f"{r},{c}"))
     out = []
     for r in range(lo, hi + 1):
-        if r in taken:
-            continue
+        if r in taken or f"{r},{dc}" not in (inp or {}):
+            continue                                      # only a total put in on the bill - never the file's own
+                                                          # "TOTAL FOR SITE WORKS" under each item (913, 19/12/2026)
         d = vals.get(f"{r},{dc}")
         if not (isinstance(d, str) and _SUBTOT.match(d)) or _FINAL.search(d) or num(r, ac) is None:
             continue
