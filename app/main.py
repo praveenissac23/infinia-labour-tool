@@ -13674,8 +13674,12 @@ def sync_spell_days(db, r, user):
     if days is None:                       # no end yet: leave what is there alone
         days = sorted(have) if r.status in ("approved", "returned") else []
     kind = LEAVE_TYPE_KIND.get(r.leave_type or "annual", "unpaid")
+    why = None
     if kind == "vacation" and e and _first_year_unpaid(e, r.leave_on):
-        kind = "unpaid"
+        kind, why = "unpaid", "Unpaid leave - vacation before one year of service"
+    elif kind == "unpaid" and e and (r.leave_type or "") == "unpaid" and _first_year_unpaid(e, r.leave_on) and \
+            any("before one year of service" in (l.reason or "") for l in have.values()):
+        why = "Unpaid leave - vacation before one year of service"   # a first-year vacation's spell made longer
     want = {d: kind for d in days}
     drop = [l for d, l in have.items() if d not in want or _leave_kind(l) != kind or l.employee_id != r.employee_id]
     add = [d for d in want if d not in have or have[d] in drop]
@@ -13705,7 +13709,7 @@ def sync_spell_days(db, r, user):
     for d in add:
         db.add(models.StaffLeave(
             employee_id=r.employee_id, on_date=d, portion=1.0, kind=kind, pay_rule="auto",
-            batch=batch, reason=LEAVE_KINDS[kind], paid=kind in _PAID_KINDS,
+            batch=batch, reason=why or LEAVE_KINDS[kind], paid=kind in _PAID_KINDS,
             notes="From the leave register", created_by=user.id if user else None))
     if kind != "vacation" or not want:
         for it in db.query(models.PayItem).filter(models.PayItem.source == f"leave:{batch}").all():
