@@ -35,3 +35,14 @@ for t in model["map"].get("fees", []):
     print("  carry:", [x for x in (inp2.get(sh) or {}).get("_carry") or []])
     cov = EB._fee_cover(model, vals, t)
     print("  cover:", cov)
+# how "Sub - Total from Current Bill" is worked out (19/12/2026)
+inp0 = EB._inputs(b)
+model0 = EB._bill_model(fmt, inp0)
+for t in model0["map"].get("fees", []):
+    s_ = next(x for x in model0["sheets"] if x["name"] == t["sheet"])
+    i_ = inp0.get(t["sheet"]) or {}
+    print("SUBTOTAL fee_bill_rows:", BE.fee_bill_rows(model0, inp0, t))
+    print("SUBTOTAL cell as the bill has it:", BE._eff(s_, i_, t["total_row"], t["cols"]["amount"]))
+    print("SUBTOTAL label:", [BE._eff(s_, i_, t["total_row"], c) for c in range(1, t["cols"]["amount"])])
+    o = BE.with_fee_totals(model0, inp0)
+    print("SUBTOTAL rewritten:", o is not inp0, (o.get(t["sheet"]) or {}).get(f"{t['total_row']},{t['cols']['amount']}"))
