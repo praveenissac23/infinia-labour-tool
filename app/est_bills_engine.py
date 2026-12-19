@@ -847,6 +847,7 @@ class Book(object):
         self.lower = {s["name"].strip().lower(): s["name"] for s in model["sheets"]}
         self.inputs = inputs or {}
         self.memo, self.busy, self.trees, self.circ = {}, set(), {}, set()
+        self.stack = []                          # the cells being worked out, in order (to find just the loop's cells)
 
     def sheet(self, name):
         if name in self.by_name:
@@ -885,10 +886,13 @@ class Book(object):
             if key in self.busy:
                 # a formula that reaches itself (=MAX($A9:A$104)+1 in its own column): Excel keeps the figures the
                 # cells had - so does this, from the file as saved, for every cell caught in the loop
-                self.circ |= self.busy
+                # only the cells in the loop itself - not every cell waiting on it (19/12/2026: the 913 bill's total
+                # took the figure saved in the uploaded Excel because it happened to be waiting on a numbering loop)
+                self.circ |= set(self.stack[self.stack.index(key):]) if key in self.stack else {key}
                 x = self.by_name[sheet]["cells"].get(f"{r},{c}", {}).get("x")
                 return float(x) if isinstance(x, (int, float)) else 0.0
             self.busy.add(key)
+            self.stack.append(key)
             try:
                 tk = (sheet, raw[1])
                 tree = self.trees.get(tk)
@@ -911,6 +915,7 @@ class Book(object):
                     v = self.shown(sheet, r, c, v)
             finally:
                 self.busy.discard(key)
+                self.stack.pop()
         self.memo[key] = v
         return v
 
@@ -1585,7 +1590,7 @@ class Book(object):
                 continue
             vals = {}
             keys = set(s["cells"]) | {k for k in self.inputs.get(s["name"], {}) if not k.startswith("_")}
-            for k in keys:
+            for k in sorted(keys, key=lambda k: tuple(int(x) for x in k.split(","))):   # same order every run
                 r, c = (int(x) for x in k.split(","))
                 v = self.value(s["name"], r, c)
                 if v is not None:
