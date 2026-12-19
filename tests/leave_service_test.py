@@ -29,7 +29,8 @@ def ck(n, ok, x=""):
 db = SessionLocal()
 db.add(models.User(username="ls1", hashed_password=auth.hash_password("p"), full_name="LS", role="admin"))
 for code, name, basic, joined in (("LS1", "FIRST YEAR", 4400, date(2025, 12, 20)), ("LS2", "EARLY LEAVE", 3000, date(2025, 12, 20)),
-                                  ("LS3", "UNPAID TOO", 3000, date(2024, 1, 1)), ("LS4", "LEFT BEFORE", 3000, date(2024, 1, 1))):
+                                  ("LS3", "UNPAID TOO", 3000, date(2024, 1, 1)), ("LS4", "LEFT BEFORE", 3000, date(2024, 1, 1)),
+                                  ("LS5", "ACROSS YEAR", 3000, date(2025, 12, 20)), ("LS6", "OLD ENTRY", 3000, date(2026, 1, 1))):
     db.add(models.Employee(emp_no=code, name=name, staff=True, pay_group="staff", scheme="gratuity", basic_salary=basic,
                            allowance=0, total_salary=basic, active=True, joined_on=joined))
 db.commit(); db.close()
@@ -44,6 +45,7 @@ with TestClient(main.app) as c:
     post(emp_no="LS3", kind="vacation", **{"from": "2025-05-01", "to": "2025-05-30"})
     post(emp_no="LS3", kind="unpaid", **{"from": "2025-08-01", "to": "2025-08-10"})
     post(emp_no="LS4", kind="vacation", **{"from": "2025-05-01", "to": "2025-05-30"})
+    post(emp_no="LS5", kind="vacation", **{"from": "2026-12-10", "to": "2027-01-08"})   # starts before the year, ends after
     s = SessionLocal()
     E = lambda code: s.query(models.Employee).filter_by(emp_no=code).first()
     e1 = E("LS1")
@@ -59,6 +61,35 @@ with TestClient(main.app) as c:
     e4 = E("LS4"); e4.terminated_on = date(2026, 11, 30); s.commit()
     g = main.gratuity_detail(e4, s)
     ck("left before 19/12/2026: as settled - vacation not service", g["vacation_days"] == 30 and g["unpaid_days"] == 30, g)
+    g = main.gratuity_detail(E("LS5"), s, date(2027, 2, 28))
+    ck("a first-year vacation running past the anniversary: all 30 days within what was earned", g["first_year_counted"] == 30 and g["unpaid_days"] == 0, g)
+    # entered as vacation before the 17/11/2026 rule: 20 days 2 months in - nothing earned, all stay out
+    e6 = E("LS6")
+    for i in range(20):
+        s.add(models.StaffLeave(employee_id=e6.id, on_date=date(2026, 3, 1 + i), portion=1.0, kind="vacation", reason="Annual vacation"))
+    s.commit()
+    g = main.gratuity_detail(e6, s, date(2027, 2, 28))
+    ck("old first-year vacation entry: beyond what was earned stays out", g["vacation_days"] == 20 and g["unpaid_days"] == 20, g)
+    # a first-year day the accountant marked paid does not cancel a genuine unpaid day
+    e5 = E("LS5")
+    for l in s.query(models.StaffLeave).filter_by(employee_id=e5.id).all():
+        l.pay_rule = "paid"
+    for i in range(10):
+        s.add(models.StaffLeave(employee_id=e5.id, on_date=date(2027, 2, 1 + i), portion=1.0, kind="unpaid", reason="Unpaid leave"))
+    s.commit()
+    g = main.gratuity_detail(e5, s, date(2027, 2, 28))
+    ck("paid first-year days do not turn genuine unpaid leave into service", g["unpaid_days"] == 10 and g["first_year_counted"] == 0, g)
+    # labour: Leave halves in the first 6 months stay out, after a year they count
+    s.add(models.Employee(emp_no="LS-L1", name="LABOUR NEW", staff=False, basic_salary=1200, total_salary=1500, active=True, joined_on=date(2025, 12, 20)))
+    s.commit()
+    w = E("LS-L1")
+    for i in range(4):
+        s.add(models.DailyRow(employee_id=w.id, emp_no="LS-L1", month_year="x", full_date=date(2026, 3, 2 + i), am="Leave", pm="Leave"))
+    for i in range(5):
+        s.add(models.DailyRow(employee_id=w.id, emp_no="LS-L1", month_year="x", full_date=date(2027, 1, 5 + i), am="Leave", pm="Leave"))
+    s.commit()
+    g = main.gratuity_detail(w, s, date(2027, 2, 28))
+    ck("labour: first-6-month leave out (4), after a year counted", g["vacation_days"] == 4 and g["unpaid_days"] == 4, g)
     s.close()
 print("\nall passed" if not FAIL else f"\n{len(FAIL)} failed")
 sys.exit(1 if FAIL else 0)
