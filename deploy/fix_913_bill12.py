@@ -1,0 +1,94 @@
+"""913 Interim Bill 12 (19/12/2026), dry run by default (--apply saves):
+ 1) "Claim authority fees in this bill" OFF - authorities 0.00, the fees kept for Bill 13;
+ 2) TOTAL - VARIATION ORDER - 05 row after item 14 on the Cost Proposal Log (bold, SUM formulas over the VO-05 rows:
+    Amount, Previous, This month, To date) - read only, never counted again in the section.
+Stops without changing anything if the bill is not a Draft. Run from app/ like bill_debug.py."""
+import os, sys, warnings
+warnings.filterwarnings("ignore")
+for k in ("INFINIA_NO_SCHED", "INFINIA_NO_PUSH", "INFINIA_NO_MAIL"):
+    os.environ.setdefault(k, "1")
+sys.path.insert(0, os.getcwd())
+import main  # noqa: F401
+import models, est_bills as EB, est_bills_engine as BE, estimation as E
+from database import SessionLocal
+
+APPLY = "--apply" in sys.argv
+SH = "Cost Proposal Log"
+LABEL = "TOTAL - VARIATION ORDER - 05"
+db = SessionLocal()
+if not APPLY:
+    db.commit = db.flush
+p = db.query(E.EstProject).filter(E.EstProject.code == "913").first()
+b = next(x for x in db.query(EB.EstBill).filter(EB.EstBill.project_id == p.id).all() if (x.label or "") == "12")
+if b.status not in EB.OPEN_STATUS:
+    sys.exit(f"Bill 12 is {b.status} - nothing changed.")
+admin = db.query(models.User).filter(models.User.role == "admin").order_by(models.User.id).first()
+
+
+def state():
+    fmt = db.get(EB.EstBillFormat, b.format_id)
+    inp = EB._inputs(b)
+    model = EB._bill_model(fmt, inp)
+    inp, vals = EB._calc(model, inp)
+    return fmt, model, inp, vals
+
+
+def show(tag):
+    fmt, model, inp, vals = state()
+    fe = EB._fees(model, vals, inp)
+    t = EB._table(model, SH)
+    lines = [ln["r"] for ln in t["lines"]]
+    amt = sum(float(vals.get(SH, {}).get(f"{r},{t['amount_c']}") or 0) for r in lines if isinstance(vals.get(SH, {}).get(f"{r},{t['amount_c']}"), (int, float)))
+    f = EB._facts(model, vals)
+    words = ""
+    for w in model["map"].get("words", []):
+        words = BE.general(vals.get(w["sheet"], {}).get(f"{w['r']},{w['c']}"))
+    print(f"{tag}: authorities {(fe[0]['cover'] or {}).get('value') if fe else '-'} | APP B sub-total {fe[0]['total'] if fe else '-'} | "
+          f"Cost Proposal Log {amt:,.2f} ({len(lines)} lines) | TOTAL DUE {f['total_due']:,.2f} | {words}")
+
+
+show("before")
+# 1) authority fees held
+if not EB.fees_held(EB._inputs(b)):
+    EB.set_fee_hold(b.id, {"claim": False}, db, admin)
+# 2) the VO-05 total row
+fmt, model, inp, vals = state()
+s = next(x for x in model["sheets"] if x["name"] == SH)
+t = EB._table(model, SH)
+v = vals.get(SH, {})
+dc = t.get("desc_c") or 2
+if any(isinstance(v.get(f"{r},{dc}"), str) and v.get(f"{r},{dc}").strip().upper().startswith("TOTAL - VARIATION ORDER - 05") for r in range(1, s["maxr"] + 1)):
+    print("The VO-05 total row is there already.")
+else:
+    heads = EB._heads(model, s, t, v, inp, {})
+    vo5 = next((h["r"] for h in heads if "VARIATION ORDER - 05" in (h["desc"] or "").upper()), None)
+    after = [ln["r"] for ln in t["lines"] if vo5 and ln["r"] > vo5]
+    if not vo5 or len(after) != 14:
+        sys.exit(f"VO-05 not as expected (heading row {vo5}, {len(after)} lines under it) - nothing changed.")
+    first, last = vo5 + 1, max(after)
+    at = last + 1
+    EB.add_rows(b.id, {"sheet": SH, "at": at, "n": 1, "like": [last]}, db, admin)
+    inp = EB._inputs(b)
+    put = inp.setdefault(SH, {})
+    L = BE.get_column_letter
+    for c in range(1, (t.get("last_c") or s["maxc"]) + 1):
+        put[f"{at},{c}"] = ""
+    put[f"{at},{dc}"] = LABEL
+    for c in (t["amount_c"], t["tot_c"] + 1, t["tot_c"] + 2, t["tot_c"] + 3):
+        put[f"{at},{c}"] = f"=SUM({L(c)}{first}:{L(c)}{last})"
+    b.inputs = EB.json.dumps(inp)
+    db.flush()
+    EB.format_cells(b.id, {"sheet": SH, "rows": [at], "set": {"b": True}}, db, admin)
+    fmt, model, inp, vals = state()
+    b.inputs = EB.json.dumps(inp)
+    EB._save_totals(b, model, vals)
+    db.commit()
+    vv = vals.get(SH, {})
+    ka, kn, kt = "%d,%d" % (at, t["amount_c"]), "%d,%d" % (at, t["tot_c"] + 2), "%d,%d" % (at, t["tot_c"] + 3)
+    print("VO-05 total row %d: amount %s, this month %s, to date %s" % (at, vv.get(ka), vv.get(kn), vv.get(kt)))
+show("after ")
+if not APPLY:
+    db.rollback()
+    print("Dry run - nothing saved. Add --apply to save.")
+else:
+    print("Saved.")

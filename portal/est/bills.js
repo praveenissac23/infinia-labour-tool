@@ -348,7 +348,7 @@ function drawBill() {
   const signed = (b.signers || []).filter(x => x.signed_at && !x.ext).length, nsign = (b.signers || []).filter(x => !x.ext).length;
   const sub = { cover: `${dt(b.issue_date) || "no date"}`, work: `${f.moved} of ${f.entry} lines moved`,
                 pay: b.payments.length ? `total ${money(b.payments[0].total, false)}` : "none on this format",
-                fees: b.fees && b.fees.length ? `this bill ${money(b.fees[0].total, false)}` : "",
+                fees: b.fees && b.fees.length ? (b.fees.some(t => t.hold) ? "not claimed this bill" : `this bill ${money(b.fees[0].total, false)}`) : "",
                 sheets: `${b.sheets.length} sheets`,
                 review: nsign ? (signed === nsign ? "approved" : `${signed} of ${nsign} signed`) : (ck.some(c => c[0] === false) ? `${ck.filter(c => c[0] === false).length} to look at` : "ready") };
   $("#ipa-nav").innerHTML = IPA_STEPS.map(([k, l], i) => `<button class="ipa-step ${IPA.step === k ? "on" : ""} ${k === "review" && ck.some(c => c[0] === false) ? "warn" : ""}" data-step="${k}">
@@ -639,12 +639,17 @@ function workSection(t, i) {
   const heads = IPA.q || IPA.filter ? [] : (t.heads || []);
   // a heading with only one line under it is shown as that one line, under the heading's own item and name
   // ("D  BLOCK WORKS 269,013.00"), as the bill itself reads - not the heading and then "33 200mm thick Solid blocks"
-  const all = shown.map(l => ({ r: l.r, l })).concat(heads.map(h => ({ r: h.r, hd: h }))).sort((a, b) => a.r - b.r);
+  const all = shown.map(l => ({ r: l.r, l })).concat(heads.map(h => ({ r: h.r, hd: h }))).concat((IPA.q || IPA.filter ? [] : (t.totals || [])).map(x => ({ r: x.r, tot: x }))).sort((a, b) => a.r - b.r);
   const rows = [];
   for (let k = 0; k < all.length; k++) {
     const x = all[k];
+    if (x.tot) {      // a total row among the lines (TOTAL - VARIATION ORDER - 05): read only, worked out by the sheet
+      const tt = x.tot, nm = v => typeof v === "number" && Math.abs(v) > 0.004 ? money(v, false) : '<span class="muted">-</span>';
+      rows.push({ r: x.r, h: `<tr class="hd sub-tot" style="border-top:2px solid #333"><td class="it"></td><td class="ds"><b>${esc(tt.label)}</b></td><td class="r"><b>${money(tt.amount, false)}</b></td><td></td><td></td><td></td><td class="r"><b>${nm(tt.now)}</b></td><td class="r"><b>${nm(tt.todate)}</b></td>${ed ? "<td></td>" : ""}</tr>` });
+      continue;
+    }
     if (x.hd) {
-      let n = 0, j = k + 1; while (j < all.length && !all[j].hd) { n++; j++; }
+      let n = 0, j = k + 1; while (j < all.length && !all[j].hd && !all[j].tot) { n++; j++; }
       // not for a cost proposal / variation order: its heading is only a number ("COST PROPOSAL - 01"), the line says what it is
       const generic = /\b(cost\s*proposal|variation|v\.?\s*o\.?\b|change\s*order|c\.?\s*p\.?\s*-?\s*\d|addendum|additional\s+work|extra\s+work)/i.test(x.hd.desc || "");
       const lettered = n === 1 && /^[A-Za-z][.)]?$/.test(String(all[k + 1].l.item || "").trim());
@@ -1102,8 +1107,15 @@ function drawFees(m) {
   const b = IPA.bill;
   const head = { sn: "SN", desc: "Description", ref: "Invoice reference", amount: "Amount (AED)" };
   m.innerHTML = `<div class="ipa-card ipa-intro"><b>Fees paid to the authorities in this bill</b> (DM, DEWA, permits ...). Type each receipt: what it was for, the invoice reference and the amount.
-      What was claimed in earlier bills is shown above it (grey, not changed here) so you can see what is claimed and what is not; the sub-total counts this bill's lines.</div>` +
-    b.fees.map((t, ti) => `<div class="ipa-card"><h3>${esc(t.sheet)}${(t.earlier || []).length ? ` <span class="muted small">- claimed in earlier bills: ${money(t.earlier_total, false)}</span>` : ""}</h3>
+      What was claimed in earlier bills is shown above it (grey, not changed here) so you can see what is claimed and what is not; the sub-total counts this bill's lines.</div>
+    <div class="ipa-card"><label class="fee-claim" style="display:flex;align-items:center;gap:10px;cursor:pointer"><input type="checkbox" id="fee-claim" ${b.fees.some(t => t.hold) ? "" : "checked"} ${OPEN_BILL() && canEditBill() ? "" : "disabled"}>
+      <span><b>Claim authority fees in this bill</b> <span class="muted small">- off: this bill claims 0.00 for authorities; the lines stay saved and the next bill claims them</span></span></label></div>` +
+    b.fees.map((t, ti) => t.hold ? `<div class="ipa-card"><h3>${esc(t.sheet)} <span class="muted small">- not claimed in this bill</span></h3>
+      <div class="ipa-tw"><table class="ipa-pay"><thead><tr>${feeCols(t).map(c => `<th class="${c === "amount" ? "r" : ""}">${head[c] || c}</th>`).join("")}<th></th></tr></thead><tbody>
+      ${(t.held || []).map(x => `<tr class="old" title="Held - not claimed in this bill">${feeCols(t).map(c => `<td class="${c === "amount" ? "r" : ""}">${c === "amount" ? (typeof x.amount === "number" ? money(x.amount, false) : "") : c === "sn" ? "" : esc(x[c] ?? "")}</td>`).join("")}<td class="r"><span class="ipa-pend">Held - not claimed in this bill</span></td></tr>`).join("") || `<tr><td colspan="${t.cols.length + 1}" class="muted">No fee lines on this bill.</td></tr>`}
+      <tr class="tot old"><td colspan="${t.cols.length - 1}">Held for the next bill</td><td class="r">${money((t.held || []).reduce((a, x) => a + (typeof x.amount === "number" ? x.amount : 0), 0), false)}</td><td></td></tr>
+      <tr class="tot"><td colspan="${t.cols.length - 1}">Sub-total this bill</td><td class="r">${money(t.total || 0, false)}</td><td></td></tr>
+      </tbody></table></div></div>` : `<div class="ipa-card"><h3>${esc(t.sheet)}${(t.earlier || []).length ? ` <span class="muted small">- claimed in earlier bills: ${money(t.earlier_total, false)}</span>` : ""}</h3>
       ${(t.differs || []).length ? `<div class="fee-differs" role="alert"><b>Not the same figure in all three places:</b> ${t.differs.map(esc).join("; ")}.</div>` : ""}
       ${t.cover ? `<div class="small muted" style="margin:-4px 0 8px">Goes on the cover as "${esc(t.cover.label)}"${typeof t.cover.value === "number" ? ` - ${money(t.cover.value, false)}` : ""}</div>` : ""}
       <div class="ipa-tw"><table class="ipa-pay"><thead><tr>${feeCols(t).map(c => `<th class="${c === "amount" ? "r" : ""}" style="${c === "sn" ? "width:60px" : ""}">${head[c] || c}</th>`).join("")}<th style="width:40px"></th></tr></thead><tbody>
@@ -1121,6 +1133,11 @@ function drawFees(m) {
       </tbody></table></div>
       <button class="btn btn-plain btn-sm" data-addfee="${ti}" style="margin-top:10px">+ Add a line</button></div>`).join("") + nextBtn("fees");
   bindNext(m);
+  const fc = $("#fee-claim", m);
+  if (fc) fc.onchange = async () => {
+    try { IPA.bill = await POST(`/store/est/ipa/bill/${b.id}/fees/hold`, { claim: fc.checked }); toast(fc.checked ? "Authority fees claimed in this bill" : "Authority fees held - not claimed in this bill"); drawBill(); }
+    catch (e) { fc.checked = !fc.checked; fail(e); }
+  };
   $$("[data-pk]", m).forEach(bindPayInput);
   $$("[data-addfee]", m).forEach(x => x.onclick = async () => {
     const t = b.fees[+x.dataset.addfee];

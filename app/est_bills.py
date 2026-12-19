@@ -505,9 +505,35 @@ def _progress(model, values, inputs):
         _VI.flags(inputs, sh, lines, t)                  # a VO's lines: Awaiting approval / Absorbed / Omitted (04/12/2026)
         if sd:
             _parts(sd, t, lines, hds, vals)
-        out.append({"sheet": sh, "lines": lines, "hidden": not vis, "heads": hds,
+        out.append({"sheet": sh, "lines": lines, "hidden": not vis, "heads": hds, "totals": _sub_totals(sd, t, lines, hds, vals) if sd else [],
                     "editable": bool(sd) and bool(t.get("item_c") or t.get("desc_c")), "final": _final_row(sd, t, lines, vals) if sd else None})
     out.sort(key=lambda t: t["hidden"])                  # sheets the consultant hid (not printed) go last
+    return out
+
+
+_SUBTOT = re.compile(r"^\s*(sub\s*-?\s*)?total\b", re.I)
+
+
+def _sub_totals(s, t, lines, heads, vals):
+    """A total row among the lines (TOTAL - VARIATION ORDER - 05 under its items, 19/12/2026): shown on Work done in
+    its place, read only - [{"r", "label", "amount", "prev", "now", "todate"}]. Never a line: it has no %, and the
+    section is counted from the lines, so it is never counted twice."""
+    if not lines:
+        return []
+    taken = {ln["r"] for ln in lines} | {h["r"] for h in heads}
+    lo, hi = min(ln["r"] for ln in lines), max(ln["r"] for ln in lines) + 1
+    dc, ac, tc = t.get("desc_c"), t.get("amount_c"), t["tot_c"]
+    if not (dc and ac):
+        return []
+    num = lambda r, c: (lambda x: float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else None)(vals.get(f"{r},{c}"))
+    out = []
+    for r in range(lo, hi + 1):
+        if r in taken:
+            continue
+        d = vals.get(f"{r},{dc}")
+        if not (isinstance(d, str) and _SUBTOT.match(d)) or _FINAL.search(d) or num(r, ac) is None:
+            continue
+        out.append({"r": r, "label": d.strip()[:120], "amount": num(r, ac), "prev": num(r, tc + 1), "now": num(r, tc + 2), "todate": num(r, tc + 3)})
     return out
 
 
@@ -1160,6 +1186,7 @@ def _fees(model, values, inputs):
                     ev["head"] = (bool(isinstance(d, str) and BE.FEE_HEAD_RE.match(d)) or (isinstance(d, str) and ev.get("ref") in (None, ""))) \
                         and ev.get("amount") in (None, "", 0)
                     ev["amount"] = ev["amount"] if isinstance(ev.get("amount"), (int, float)) else None
+                    ev["_r"] = r
                     earlier.append(ev)
                 continue
             if BE.fee_total_label(vals.get(f"{r},{cols['desc']}")):
@@ -1198,7 +1225,13 @@ def _fees(model, values, inputs):
             diffs.append(f"the lines here come to {lines_sum:,.2f}, the {sh.strip()} sheet's sub-total is {total:,.2f}")
         if cover and isinstance(total, (int, float)) and abs((cover["value"] or 0) - total) > 0.005:
             diffs.append(f"the cover's \"{cover['label']}\" is {(cover['value'] or 0):,.2f}, the {sh.strip()} sheet's sub-total {total:,.2f}")
+        held_rows = {int(h["r"]) for h in (inp.get("_held") or [])}
+        if inp.get("_held") is not None:
+            rows = [x for x in rows if x["r"] not in held_rows]
+            earlier = [e for e in earlier if e.get("_r") not in held_rows]
         out.append({"sheet": sh, "cols": list(cols.keys()), "rows": rows, "total": total if isinstance(total, (int, float)) else None,
+                    "hold": inp.get("_held") is not None,
+                    "held": [{k: v for k, v in x.items() if k not in ("sheet",)} for x in _held_lines(model, {sh: inp})],
                     "cover": cover, "differs": diffs,
                     "total_row": t["total_row"], "hidden": len([r for r in range(t["head_row"] + 1, t["total_row"]) if r in hid]),
                     "earlier": earlier, "earlier_total": round(sum(x["amount"] or 0 for x in earlier if not x["head"]), 2)})
@@ -2524,6 +2557,12 @@ def new_bill(payload: dict = Body(...), db: Session = Depends(get_db), user: mod
             inp_.pop("_carry", None)
     inputs = mark_unpaid_pending(model, inputs)            # an earlier bill with no money in yet: Pending, carried in full
     inputs = BE.without_contract_value(model, inputs)      # no "Revised Contract Value" row on page 1 (30/11/2026)
+    for sh_, inp_ in inputs.items():                       # a held fee is never history: it comes back below as this bill's
+        if isinstance(inp_, dict):
+            inp_.pop("_held", None)
+    if last is not None and fees_held(prev_inputs):        # the last bill held its authority fees: claimed on this one
+        inputs = bring_held(prev_inputs, fmt, model, inputs)
+        model = _bill_model(fmt, inputs)
     inputs, values = _calc(model, inputs)
     seq = (db.query(func.max(EstBill.seq)).filter(EstBill.project_id == pid, *([EstBill.contract_id == fmt.contract_id] if fmt.contract_id else [])).scalar() or 0) + 1
     carried = {}
@@ -2609,6 +2648,8 @@ def save_bill(bid: int, payload: dict = Body(...), db: Session = Depends(get_db)
                 raise HTTPException(400, "Bad cell.")
             if not BR.editable(model, s, k, inputs):
                 raise HTTPException(400, f"{sh} {k}: that figure is worked out by the sheet - change what it comes from.")
+            if _fee_held_row(model, inputs, sh, int(k.split(",")[0])):
+                raise HTTPException(400, HELD_MSG)
             import est_vobill as _VI
             why_locked = _VI.locked(model, inputs, sh, k)
             if why_locked:
@@ -2788,6 +2829,8 @@ def add_rows(bid: int, payload: dict = Body(...), db: Session = Depends(get_db),
     at, n = int(payload.get("at") or 0), max(1, min(20, int(payload.get("n") or 1)))
     if not s or not (1 <= at <= s["maxr"] + 1):
         raise HTTPException(400, "Pick where the line goes.")
+    if _fee_held_row(model, inputs, sh, at) or _fee_held_row(model, inputs, sh, at - 1):
+        raise HTTPException(400, HELD_MSG)
     like = payload.get("like")
     like = [int(x) for x in like] if isinstance(like, list) else ([int(like)] if like else [])   # the look of each new row
     moved = BE.shift_inputs(inputs.get(sh) or {}, sh, at, n)
@@ -3121,6 +3164,162 @@ def remove_line(bid: int, payload: dict = Body(...), db: Session = Depends(get_d
     return _bill_out(b, fmt, model, values, inputs, users, _sig_store(db))
 
 
+# ---- "Claim authority fees in this bill" (19/12/2026): OFF keeps this bill's fee lines saved but out of the bill -
+# the cover's "Payment paid to Authorities" and the sheet's sub-total are 0.00, nothing is "claimed in earlier bills",
+# and the next bill brings the lines in as its own. Kept in the fee sheet's inputs: "_held" = [{"r", "cells"}].
+HELD_MSG = "Authority fees are not claimed in this bill - switch \"Claim authority fees in this bill\" on (step 4) to change them."
+
+
+def _fee_held_row(model, inputs, sh, r):
+    """A row of this bill's authority fees while they are held (switch off): not to be typed into."""
+    if not ((inputs.get(sh) or {}).get("_held") is not None):
+        return False
+    t = next((x for x in model.get("map", {}).get("fees", []) if x["sheet"] == sh), None)
+    return bool(t) and t["head_row"] < r <= t["total_row"]
+
+
+def fees_held(inputs):
+    return any(isinstance(v, dict) and v.get("_held") is not None for v in (inputs or {}).values())
+
+
+def _held_lines(model, inputs):
+    """The held lines, as they will come back: [{"sheet", "desc", "ref", "amount", ...}]."""
+    out = []
+    for t in model.get("map", {}).get("fees", []):
+        for h in ((inputs.get(t["sheet"]) or {}).get("_held") or []):
+            row = {"sheet": t["sheet"], "r": h["r"]}
+            for k, c in t["cols"].items():
+                v = (h.get("cells") or {}).get(f"{h['r']},{c}", {})
+                row[k] = v.get("v") if isinstance(v, dict) else None
+            out.append(row)
+    return out
+
+
+def hold_fees(model, inputs, values):
+    """Switch OFF: this bill's own fee lines emptied (not carried ones) and kept under "_held"."""
+    for t in model.get("map", {}).get("fees", []):
+        sh, cols = t["sheet"], t["cols"]
+        inp = inputs.setdefault(sh, {})
+        if inp.get("_held") is not None:
+            continue
+        sx = next(x for x in model["sheets"] if x["name"] == sh)
+        head = _this_bill_head(model, inputs, t)
+        held = []
+        for r, k in BE.fee_rows(model, inputs, t):
+            if r <= head or k != "line":
+                continue
+            if CARRY_RE.match(str(BE._eff(sx, inp, r, cols["desc"]) or "")):
+                continue                               # carried from a Pending bill: set on Payments received
+            cells = {}
+            for ck, c in cols.items():
+                if ck == "sn":
+                    continue
+                key = f"{r},{c}"
+                cells[key] = {"had": key in inp, "raw": inp.get(key), "v": values.get(sh, {}).get(key)}
+                inp[key] = ""
+            held.append({"r": r, "cells": cells})
+        inp["_held"] = held
+    return inputs
+
+
+def unhold_fees(inputs):
+    """Switch back ON: the lines exactly as they were."""
+    for sh, inp in inputs.items():
+        if not isinstance(inp, dict) or inp.get("_held") is None:
+            continue
+        rows = set()
+        for h in inp.pop("_held") or []:
+            rows.add(int(h["r"]))
+            for key, x in (h.get("cells") or {}).items():
+                if x.get("had"):
+                    inp[key] = x.get("raw")
+                else:
+                    inp.pop(key, None)
+        if inp.get("_hide"):
+            inp["_hide"] = sorted(set(int(x) for x in inp["_hide"]) - rows)
+    return inputs
+
+
+def bring_held(prev_inputs, fmt, model, inputs):
+    """A new bill after one that held its fees: the held lines are this bill's own (claimed once, now). Rows are put
+    in under this bill's heading when there are not enough empty ones."""
+    for t in model.get("map", {}).get("fees", []):
+        sh, cols = t["sheet"], t["cols"]
+        held = [h for h in ((prev_inputs.get(sh) or {}).get("_held") or []) if isinstance(h, dict)]
+        if not held:
+            continue
+        def vals_of(h):
+            return {k: ((h.get("cells") or {}).get(f"{h['r']},{c}") or {}).get("raw") for k, c in cols.items() if k != "sn"}
+        held = [vals_of(h) for h in held]
+        held = [h for h in held if any(v not in (None, "") for v in h.values())]
+        if not held:
+            continue
+        inputs.get(sh, {}).pop("_held", None)
+        head = _this_bill_head(model, inputs, t)
+        rows = [r for r, k in BE.fee_rows(model, inputs, t) if r > head]
+        blanks = [r for r, k in BE.fee_rows(model, inputs, t) if r > head and k == "blank"]
+        need = len(held) - len(blanks)
+        if need > 0:
+            at = (max(rows) if rows else head) + 1
+            like = [r for r, k in BE.fee_rows(model, inputs, t) if k in ("line", "blank")]
+            moved = BE.shift_inputs(inputs.get(sh) or {}, sh, at, need)
+            moved.setdefault("_rows", []).append([at, need] + ([[like[-1]]] if like else []))
+            inputs[sh] = moved
+            inputs = _shift_other_sheets(inputs, sh, at, need)
+            model = _bill_model(fmt, inputs)
+            inputs = BE.with_fee_totals(model, inputs)
+            t = next(x for x in model["map"]["fees"] if x["sheet"] == sh)
+            cols = t["cols"]
+            head = _this_bill_head(model, inputs, t)
+            blanks = [r for r, k in BE.fee_rows(model, inputs, t) if r > head and k == "blank"]
+        inp = inputs.setdefault(sh, {})
+        for r, h in zip(blanks, held):
+            for k, v in h.items():
+                if cols.get(k) and v not in (None, ""):
+                    inp[f"{r},{cols[k]}"] = v
+            if inp.get("_hide"):
+                inp["_hide"] = sorted(set(int(x) for x in inp["_hide"]) - {r})
+    return inputs
+
+
+@router.post("/store/est/ipa/bill/{bid}/fees/hold")
+def set_fee_hold(bid: int, payload: dict = Body(...), db: Session = Depends(get_db), user: models.User = E.VIEW):
+    """{"claim": true | false} - Claim authority fees in this bill (default on)."""
+    b = _get(db, EstBill, bid)
+    claim = bool(payload.get("claim"))
+    _why("Authority fees " + ("claimed in this bill" if claim else "held - not claimed in this bill"), "fees", "")
+    if b.status not in OPEN_STATUS and user.role != "admin":
+        raise HTTPException(400, f"This bill is {b.status} - its authority fees can no longer be changed.")
+    _guard(b, user)
+    fmt = _get(db, EstBillFormat, b.format_id)
+    inputs = _inputs(b)
+    model = _bill_model(fmt, inputs)
+    if not model.get("map", {}).get("fees"):
+        raise HTTPException(400, "This bill has no authority fees table.")
+    was = fees_held(inputs)
+    if claim == (not was):
+        users = {u.id: (u.full_name or u.username) for u in db.query(models.User).all()}
+        inputs, values = _calc(model, inputs)
+        return _bill_out(b, fmt, model, values, inputs, users, _sig_store(db))
+    before = b.total_due or 0
+    if claim:
+        inputs = unhold_fees(inputs)
+    else:
+        _, values0 = _calc(model, json.loads(json.dumps(inputs)))
+        inputs = hold_fees(model, inputs, values0)
+    model = _bill_model(fmt, inputs)
+    inputs, values = _calc(model, inputs)
+    b.inputs = json.dumps(inputs); b.updated_by = user.id
+    _save_totals(b, model, values)
+    db.commit()
+    held = sum(float(x.get("amount") or 0) for x in _held_lines(model, _inputs(b)) if isinstance(x.get("amount"), (int, float)))
+    E.M.log_action(db, user.id, "est_bill_fee_hold",
+                   f"bill #{bid} {b.label}: authority fees " + ("claimed in this bill" if claim else f"held - not claimed in this bill ({held:,.2f} kept for the next bill)")
+                   + f"; total due {before:,.2f} -> {b.total_due or 0:,.2f} ({datetime.now().strftime('%d/%m/%Y %H:%M')})")
+    users = {u.id: (u.full_name or u.username) for u in db.query(models.User).all()}
+    return _bill_out(b, fmt, model, values, inputs, users, _sig_store(db))
+
+
 @router.post("/store/est/ipa/bill/{bid}/fee/remove")
 def remove_fee_line(bid: int, payload: dict = Body(...), db: Session = Depends(get_db), user: models.User = E.VIEW):
     """The x on an Authority fees line: the line comes off the bill at once ({"sheet", "r"}). A row put in on the
@@ -3138,6 +3337,8 @@ def remove_fee_line(bid: int, payload: dict = Body(...), db: Session = Depends(g
     t = next((x for x in model.get("map", {}).get("fees", []) if x["sheet"] == sh), None)
     if not t or not (t["head_row"] < r < t["total_row"]):
         raise HTTPException(400, "That line is not on the authority fees any more - refresh the page.")
+    if _fee_held_row(model, inputs, sh, r):
+        raise HTTPException(400, HELD_MSG)
     sx = next(x for x in model["sheets"] if x["name"] == sh)
     kind = dict(BE.fee_rows(model, inputs, t)).get(r)
     head = _this_bill_head(model, inputs, t)
