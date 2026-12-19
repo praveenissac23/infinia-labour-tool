@@ -52,6 +52,14 @@ def fees():
 
 fe = fees()
 SH = fe["sheet"]
+# 913 Bill 12 (19/12/2026): the file's "Sub - Total from Current Bill" = SUM over earlier bills' rows too - with no
+# fee of its own the bill still claimed 540.00 (IPA 09's 280 + IPA 11's 260). It counts this bill's part only.
+_db = database.SessionLocal(); _b = _db.get(EB.EstBill, bid); _f = _db.get(EB.EstBillFormat, _b.format_id); _i = EB._inputs(_b)
+_m = EB._bill_model(_f, _i); _t = _m["map"]["fees"][0]; _ac = _t["cols"]["amount"]; _L = BE.get_column_letter(_ac)
+_i.setdefault(SH, {})[f"{_t['total_row']},{_ac}"] = f"=SUM({_L}{_t['head_row'] + 1}:{_L}{_t['total_row'] - 1})"
+_b.inputs = EB.json.dumps(_i); _db.commit(); _db.close()
+fe = fees()
+ck("a sub-total reaching into earlier bills counts this bill's lines only (none yet: 0.00)", (fe["total"] or 0) == 0 and ((fe["cover"] or {}).get("value") or 0) == 0, (fe["total"], fe["cover"]))
 ln = next(x for x in fe["rows"] if not x["head"])
 fe = c.put(U, headers=H, json={"set": {SH: {ln["desc"]["key"]: "DM inspection fee", ln["ref"]["key"]: "WIFBP2044806", ln["amount"]["key"]: 260}}}).json()["fees"][0]
 last = [x for x in fe["rows"] if not x["head"]][-1]

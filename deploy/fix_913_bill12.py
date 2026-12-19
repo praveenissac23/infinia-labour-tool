@@ -63,13 +63,20 @@ def sheet_totals():
     return out
 
 
+# the sub-total "from Current Bill" counted earlier bills' fees again: worked out afresh (as the app now does on opening)
+_fmt0, _m0, _i0, _v0 = state()
+b.inputs = EB.json.dumps(_i0); EB._save_totals(b, _m0, _v0); db.flush()
 show("before")
 tot0 = sheet_totals()
 print("sheet totals before:", tot0)
 # 1) authority fees held
-if not EB.fees_held(EB._inputs(b)):
-    EB.set_fee_hold(b.id, {"claim": False}, db, admin)
 fmt, model, inp, vals = state()
+own = [x for t_ in EB._fees(model, vals, inp) for x in t_["rows"] if not x["head"] and not x.get("carry") and (x["amount"]["value"] or 0)]
+if own and not EB.fees_held(EB._inputs(b)):           # fees of its own: not claimed in this bill (the next bill claims them)
+    EB.set_fee_hold(b.id, {"claim": False}, db, admin)
+    fmt, model, inp, vals = state()
+elif not own:
+    print("Bill 12 has no authority fee of its own - nothing to hold; the sub-total now counts this bill only.")
 fe = EB._fees(model, vals, inp)
 if any((x["total"] or 0) or ((x["cover"] or {}).get("value") or 0) for x in fe):
     db.rollback()

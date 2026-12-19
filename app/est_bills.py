@@ -1651,6 +1651,7 @@ def _save_totals(b, model, values):
 def _calc(model, inputs):
     inputs = BE.with_pay_numbers(model, inputs)          # Sl No of the previous payments: always the app's (28/11/2026)
     inputs = BE.with_fee_numbers(model, inputs)          # SN of the authority fees: 1, 2, 3 under each heading (28/11/2026)
+    inputs = BE.with_fee_totals(model, inputs)           # "Sub-Total from Current Bill" = this bill's lines only (19/12/2026)
     inputs = BE.with_words(model, inputs)
     inputs = BE.with_blanks(model, inputs)               # empty lines left out of every sheet, PDF and Excel
     return inputs, BE.calculate(model, inputs)
@@ -2238,6 +2239,14 @@ def get_bill(bid: int, db: Session = Depends(get_db), user: models.User = E.VIEW
     inputs = _inputs(b)
     inputs = _refresh_carry(db, b, fmt, inputs)
     model = _bill_model(fmt, inputs)
+    if (b.status or "Draft") in OPEN_STATUS:
+        fixed = BE.with_fee_totals(model, inputs)        # a "Current Bill" sub-total taking in earlier bills' fees (19/12/2026)
+        if fixed is not inputs:
+            _undo_skip()
+            inputs, values = _calc(model, fixed)
+            b.inputs = json.dumps(inputs)
+            _save_totals(b, model, values)
+            db.commit()
     values = BE.calculate(model, inputs)
     users = {u.id: (u.full_name or u.username) for u in db.query(models.User).all()}
     return _bill_out(b, fmt, model, values, inputs, users, _sig_store(db))

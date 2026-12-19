@@ -4376,8 +4376,13 @@ def with_fee_totals(model, inputs):
             continue                                     # a line of this bill above an earlier one: not one range - left as it is
         f = _eff(s_, inp_, t["total_row"], ac)
         m = re.fullmatch(r"\s*=\s*SUM\(\s*\$?[A-Z]{1,3}\$?(\d+)\s*(?::\s*\$?[A-Z]{1,3}\$?(\d+))?\s*\)\s*", str(f or ""), re.I)
-        if not m or int(m.group(1)) < start:
-            continue                                     # not a plain sum of this bill's rows: the consultant's own - left as it is
+        if not m:
+            continue                                     # not a plain sum: the consultant's own - left as it is
+        lab = " ".join(str(_eff(s_, inp_, t["total_row"], c) or "") for c in range(1, ac))
+        if int(m.group(1)) < start and not re.search(r"current|this\s+bill|present", lab, re.I):
+            continue                                     # a sum that reaches above this bill on purpose - left as it is
+        # "Sub - Total from Current Bill" = SUM(D38:D46) left from the uploaded file (913 Bill 12, 19/12/2026): it took
+        # in IPA 09's and IPA 11's fees again - it counts this bill's part only
         col = get_column_letter(ac)
         if out is None:
             out = {kk: (dict(v) if isinstance(v, dict) else v) for kk, v in (inputs or {}).items()}
