@@ -494,6 +494,12 @@ def _progress(model, values, inputs):
                           "changed": isinstance(tot, (int, float)) and isinstance(prev, (int, float)) and abs(tot - prev) > 1e-9})
         sd = next((x for x in model["sheets"] if x["name"] == sh), None)
         vis = sd["visible"] if sd else True
+        # a line of the file emptied and hidden on the bill (a page copied from V03 for V05: V03's own lines, 19/12/2026)
+        # is no line any more - not listed, not counted
+        _hid = set(int(x) for x in (inputs.get(sh) or {}).get("_hide") or []) | set((sd or {}).get("hidden_rows") or [])
+        _blank = lambda r, c: not c or vals.get(f"{r},{c}") in (None, "")
+        lines = [ln for ln in lines if not (ln["r"] in _hid and ln["amount"] in (None, 0) and _blank(ln["r"], t.get("desc_c"))
+                                            and _blank(ln["r"], t.get("item_c")) and not ln["prev"] and not ln["total"])]
         added = BE.added_rows(inputs, sh)
         inp = inputs.get(sh) or {}
         if sd:
