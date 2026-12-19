@@ -12182,6 +12182,49 @@ def day_basic_rule(e, end=None):
     return 1, 30, "basic / 30"
 
 
+LEAVE_IS_SERVICE_FROM = date(2026, 12, 19)   # owner, 19/12/2026: annual leave counts as service again (UAE law)
+
+
+def leave_is_service(e, end=None):
+    """Annual leave counted as gratuity service - everyone working on or after 19/12/2026. Someone whose service
+    ended before then keeps the 11/10/2026 rule (vacation not service), as he was settled."""
+    left = end or getattr(e, "terminated_on", None)
+    return not (left and left < LEAVE_IS_SERVICE_FROM)
+
+
+def _first_year_earned(db, e, upto):
+    """Days of a vacation taken before one year of service (kept as unpaid leave in the pay - no leave salary then)
+    that are within the leave earned by law at the time: none in the first 6 months, then 2 days for each full month
+    served. Those days count as service; any days beyond what was earned stay unpaid leave, not service."""
+    if db is None or not e.joined_on:
+        return 0.0
+    try:
+        anniversary = e.joined_on.replace(year=e.joined_on.year + 1)
+    except ValueError:
+        anniversary = e.joined_on.replace(year=e.joined_on.year + 1, day=28)
+    rows = (db.query(models.StaffLeave)
+              .filter(models.StaffLeave.employee_id == e.id, models.StaffLeave.on_date >= e.joined_on,
+                      models.StaffLeave.on_date < anniversary, models.StaffLeave.on_date <= upto)
+              .order_by(models.StaffLeave.on_date).all())
+    annual = set()
+    for rid, in (db.query(models.LeaveRecord.id)
+                   .filter(models.LeaveRecord.employee_id == e.id,
+                           models.LeaveRecord.leave_type.in_(("annual", "emergency")),
+                           models.LeaveRecord.status.in_(("approved", "returned"))).all()):
+        annual.add(_lr_batch(rid))
+    used = 0.0
+    for l in rows:
+        if _leave_kind(l) != "unpaid":
+            continue
+        if not ("before one year of service" in (l.reason or "") or (l.batch or "") in annual):
+            continue
+        d = l.on_date
+        months = (d.year - e.joined_on.year) * 12 + (d.month - e.joined_on.month) - (1 if d.day < e.joined_on.day else 0)
+        earned = 2.0 * months if months >= 6 else 0.0
+        used = min(used + (l.portion or 1.0), max(earned, used))
+    return round(used, 2)
+
+
 def gratuity_detail(e, db=None, upto=None):
     """End-of-service gratuity to date, and how it is worked out.
 
@@ -12216,6 +12259,15 @@ def gratuity_detail(e, db=None, upto=None):
     unpaid_only, vacation = (_unpaid_days(db, e, end, split=True) if e.staff
                              else _labour_not_service(db, e, end))
     past = round(float(getattr(e, "past_not_service", 0) or 0), 2)
+    out["first_year_counted"] = 0.0
+    if leave_is_service(e, end):
+        # annual leave is service (UAE law); first-year leave within what was earned too - only genuine unpaid
+        # leave, absence and leave taken beyond the balance stay out
+        vacation = 0.0
+        if e.staff:
+            fy = min(_first_year_earned(db, e, end), unpaid_only)
+            unpaid_only = round(unpaid_only - fy, 2)
+            out["first_year_counted"] = fy
     unpaid = round(unpaid_only + vacation + past, 2)
     out["vacation_days"] = vacation
     out["unpaid_only_days"] = unpaid_only

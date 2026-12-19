@@ -22,8 +22,12 @@ with TestClient(main.app) as c:
     g = main.gratuity_detail(e, s, date(2026, 6, 30))
     ck("10 unpaid days taken out of service", g["unpaid_only_days"] == 10, g)
     ck("company rule: the 30 vacation days are not service either", g["vacation_days"] == 30 and g["unpaid_days"] == 40, g)
+    # from 19/12/2026 (owner, UAE law): annual leave is service - only the 10 unpaid days are out
+    g = main.gratuity_detail(e, s, date(2027, 1, 31))
+    ck("from 19/12/2026: vacation counts as service", g["vacation_days"] == 0 and g["unpaid_days"] == 10, g)
     e2 = s.query(models.Employee).filter_by(emp_no="G2").first()
     g2 = main.gratuity_detail(e2, s, date(2026, 6, 30))
     ck("36 years' service is capped at 24 months' basic (72,000)", g2["capped"] and g2["amount"] == 72000, g2)
     s.close()
 print("ALL PASS" if not FAIL else f"{len(FAIL)} FAILED")
+sys.exit(1 if FAIL else 0)
