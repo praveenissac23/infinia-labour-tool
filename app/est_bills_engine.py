@@ -4357,8 +4357,8 @@ def with_fee_totals(model, inputs):
     out = None
     for t in (model.get("map") or {}).get("fees", []):
         rows = fee_bill_rows(model, inputs, t)
-        if not rows:
-            continue
+        # no row of this bill shown at all (its heading and empty lines hidden - 913 Bill 12 with no fee of its own):
+        # its part is still everything below the earlier bills' lines, and the sub-total counts nothing of theirs
         book = Book(model, inputs if out is None else out)
         ac = t["cols"]["amount"]
         num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
@@ -4371,7 +4371,9 @@ def with_fee_totals(model, inputs):
         hid = set(s_.get("hidden_rows") or []) | set(int(x) for x in inp_.get("_hide") or [])
         # earlier bills' lines kept hidden in the table: this bill's sum starts below the last of them
         old = [r for r in range(t["head_row"] + 1, t["total_row"]) if r in hid and not _empty(_eff(s_, inp_, r, ac))]
-        start = max([rows[0][0]] + [r + 1 for r in old])
+        if not rows and not old:
+            continue
+        start = max(([rows[0][0]] if rows else []) + [r + 1 for r in old])
         if any(r < start for r, k in rows if k == "line"):
             continue                                     # a line of this bill above an earlier one: not one range - left as it is
         f = _eff(s_, inp_, t["total_row"], ac)
@@ -4386,7 +4388,7 @@ def with_fee_totals(model, inputs):
         col = get_column_letter(ac)
         if out is None:
             out = {kk: (dict(v) if isinstance(v, dict) else v) for kk, v in (inputs or {}).items()}
-        out.setdefault(t["sheet"], {})[f"{t['total_row']},{ac}"] = f"=SUM({col}{start}:{col}{t['total_row'] - 1})"
+        out.setdefault(t["sheet"], {})[f"{t['total_row']},{ac}"] = f"=SUM({col}{start}:{col}{t['total_row'] - 1})" if start < t["total_row"] else 0
     return inputs if out is None else out
 
 

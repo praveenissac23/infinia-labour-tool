@@ -59,6 +59,14 @@ _m = EB._bill_model(_f, _i); _t = _m["map"]["fees"][0]; _ac = _t["cols"]["amount
 _i.setdefault(SH, {})[f"{_t['total_row']},{_ac}"] = f"=SUM({_L}{_t['head_row'] + 1}:{_L}{_t['total_row'] - 1})"
 _b.inputs = EB.json.dumps(_i); _db.commit(); _db.close()
 fe = fees()
+# and when no row of this bill is shown at all (its heading and empty line hidden, as 913 Bill 12 had it)
+_db = database.SessionLocal(); _b = _db.get(EB.EstBill, bid); _f = _db.get(EB.EstBillFormat, _b.format_id); _i = EB._inputs(_b)
+_mine = [x["r"] for x in fe["rows"]]
+_i[SH]["_hide"] = sorted(set(int(x) for x in _i[SH].get("_hide") or []) | set(_mine))
+_m2 = EB._bill_model(_f, _i)
+_o, _v2 = EB._calc(_m2, _i)
+ck("no row of this bill shown: the sub-total still 0.00", (_v2[SH].get(f"{_t['total_row']},{_ac}") or 0) == 0, _v2[SH].get(f"{_t['total_row']},{_ac}"))
+_db.close()
 ck("a sub-total reaching into earlier bills counts this bill's lines only (none yet: 0.00)", (fe["total"] or 0) == 0 and ((fe["cover"] or {}).get("value") or 0) == 0, (fe["total"], fe["cover"]))
 ln = next(x for x in fe["rows"] if not x["head"])
 fe = c.put(U, headers=H, json={"set": {SH: {ln["desc"]["key"]: "DM inspection fee", ln["ref"]["key"]: "WIFBP2044806", ln["amount"]["key"]: 260}}}).json()["fees"][0]
