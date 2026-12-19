@@ -644,7 +644,7 @@ function workSection(t, i) {
   for (let k = 0; k < all.length; k++) {
     const x = all[k];
     if (x.tot) {      // a total row among the lines (TOTAL - VARIATION ORDER - 05): read only, worked out by the sheet
-      const tt = x.tot, nm = v => typeof v === "number" && Math.abs(v) > 0.004 ? money(v, false) : '<span class="muted">-</span>';
+      const tt = x.tot, nm = v => typeof v !== "number" ? "" : Math.abs(v) > 0.004 ? money(v, false) : '<span class="muted">-</span>';
       rows.push({ r: x.r, h: `<tr class="hd sub-tot" style="border-top:2px solid #333"><td class="it"></td><td class="ds"><b>${esc(tt.label)}</b></td><td class="r"><b>${money(tt.amount, false)}</b></td><td></td><td></td><td></td><td class="r"><b>${nm(tt.now)}</b></td><td class="r"><b>${nm(tt.todate)}</b></td>${ed ? "<td></td>" : ""}</tr>` });
       continue;
     }
@@ -1112,6 +1112,7 @@ function drawFees(m) {
       <span><b>Claim authority fees in this bill</b> <span class="muted small">- off: this bill claims 0.00 for authorities; the lines stay saved and the next bill claims them</span></span></label></div>` +
     b.fees.map((t, ti) => t.hold ? `<div class="ipa-card"><h3>${esc(t.sheet)} <span class="muted small">- not claimed in this bill</span></h3>
       <div class="ipa-tw"><table class="ipa-pay"><thead><tr>${feeCols(t).map(c => `<th class="${c === "amount" ? "r" : ""}">${head[c] || c}</th>`).join("")}<th></th></tr></thead><tbody>
+      ${t.rows.filter(r => r.carry).map(r => `<tr class="carry">${feeCols(t).map(c => `<td class="${c === "amount" ? "r" : ""}">${c === "amount" ? `<b>${money(r.amount.value, false)}</b>` : c === "desc" ? esc(r.desc.value ?? "") : ""}</td>`).join("")}<td class="r"><span class="ipa-pend" title="Carried from a Pending bill - set on Payments received">carried</span></td></tr>`).join("")}
       ${(t.held || []).map(x => `<tr class="old" title="Held - not claimed in this bill">${feeCols(t).map(c => `<td class="${c === "amount" ? "r" : ""}">${c === "amount" ? (typeof x.amount === "number" ? money(x.amount, false) : "") : c === "sn" ? "" : esc(x[c] ?? "")}</td>`).join("")}<td class="r"><span class="ipa-pend">Held - not claimed in this bill</span></td></tr>`).join("") || `<tr><td colspan="${t.cols.length + 1}" class="muted">No fee lines on this bill.</td></tr>`}
       <tr class="tot old"><td colspan="${t.cols.length - 1}">Held for the next bill</td><td class="r">${money((t.held || []).reduce((a, x) => a + (typeof x.amount === "number" ? x.amount : 0), 0), false)}</td><td></td></tr>
       <tr class="tot"><td colspan="${t.cols.length - 1}">Sub-total this bill</td><td class="r">${money(t.total || 0, false)}</td><td></td></tr>

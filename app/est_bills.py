@@ -406,6 +406,8 @@ def bill_undo(bid: int, payload: dict = Body(default={}), db: Session = Depends(
         raise HTTPException(409, f"{(who.full_name or who.username) if who else 'Someone'} changed this after you. {'Redo' if redo else 'Undo'} anyway?")
     fmt = _get(db, EstBillFormat, b.format_id)
     inputs = _apply(_inputs(b), d, 1 if redo else 0)
+    if fees_held(_inputs(b)) and not fees_held(inputs) and _later_bill(db, b):
+        raise HTTPException(400, HELD_LATER_MSG)
     model = _bill_model(fmt, inputs)
     inputs, values = _calc(model, inputs)
     _undo_skip()
@@ -532,6 +534,15 @@ def _sub_totals(s, t, lines, heads, vals):
             continue
         d = vals.get(f"{r},{dc}")
         if not (isinstance(d, str) and _SUBTOT.match(d)) or _FINAL.search(d) or num(r, ac) is None:
+            continue
+        if re.search(r"carried|collection|brought", d, re.I):
+            continue                                      # a page's "TOTAL CARRIED TO COLLECTION": not a section's total
+        # only a total of the lines above it (since the last heading / total): never a total of something else
+        # (from any heading above - VO-05's total takes in the lines under its sub-headings too)
+        floor = max([x["r"] for x in out] + [lo - 1])
+        starts = sorted({h["r"] for h in heads if floor <= h["r"] < r} | {floor}, reverse=True)
+        if not any([ln for ln in lines if st < ln["r"] < r] and abs(sum(num(ln["r"], ac) or 0.0 for ln in lines if st < ln["r"] < r) - num(r, ac)) <= 0.01
+                   for st in starts):
             continue
         out.append({"r": r, "label": d.strip()[:120], "amount": num(r, ac), "prev": num(r, tc + 1), "now": num(r, tc + 2), "todate": num(r, tc + 3)})
     return out
@@ -3178,6 +3189,14 @@ def _fee_held_row(model, inputs, sh, r):
     return bool(t) and t["head_row"] < r <= t["total_row"]
 
 
+HELD_LATER_MSG = ("A later bill was made from this one and claims these authority fees already - "
+                  "they cannot be claimed here as well. Remove the later bill first to claim them here.")
+
+
+def _later_bill(db, b):
+    return db.query(EstBill).filter(EstBill.format_id == b.format_id, EstBill.seq > (b.seq or 0)).count() > 0
+
+
 def fees_held(inputs):
     return any(isinstance(v, dict) and v.get("_held") is not None for v in (inputs or {}).values())
 
@@ -3302,6 +3321,8 @@ def set_fee_hold(bid: int, payload: dict = Body(...), db: Session = Depends(get_
         inputs, values = _calc(model, inputs)
         return _bill_out(b, fmt, model, values, inputs, users, _sig_store(db))
     before = b.total_due or 0
+    if claim and _later_bill(db, b):
+        raise HTTPException(400, HELD_LATER_MSG)
     if claim:
         inputs = unhold_fees(inputs)
     else:

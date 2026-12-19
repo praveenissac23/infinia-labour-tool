@@ -3,7 +3,7 @@
  2) TOTAL - VARIATION ORDER - 05 row after item 14 on the Cost Proposal Log (bold, SUM formulas over the VO-05 rows:
     Amount, Previous, This month, To date) - read only, never counted again in the section.
 Stops without changing anything if the bill is not a Draft. Run from app/ like bill_debug.py."""
-import os, sys, warnings
+import os, re, sys, warnings
 warnings.filterwarnings("ignore")
 for k in ("INFINIA_NO_SCHED", "INFINIA_NO_PUSH", "INFINIA_NO_MAIL"):
     os.environ.setdefault(k, "1")
@@ -16,8 +16,8 @@ APPLY = "--apply" in sys.argv
 SH = "Cost Proposal Log"
 LABEL = "TOTAL - VARIATION ORDER - 05"
 db = SessionLocal()
-if not APPLY:
-    db.commit = db.flush
+REAL_COMMIT = db.commit
+db.commit = db.flush                  # saved only at the very end, after every check (or not at all on a dry run)
 p = db.query(E.EstProject).filter(E.EstProject.code == "913").first()
 b = next(x for x in db.query(EB.EstBill).filter(EB.EstBill.project_id == p.id).all() if (x.label or "") == "12")
 if b.status not in EB.OPEN_STATUS:
@@ -47,10 +47,34 @@ def show(tag):
           f"Cost Proposal Log {amt:,.2f} ({len(lines)} lines) | TOTAL DUE {f['total_due']:,.2f} | {words}")
 
 
+def sheet_totals():
+    """Every row of the Cost Proposal Log whose words say total (the sheet's own totals), and the section's final row."""
+    fmt, model, inp, vals = state()
+    s_ = next(x for x in model["sheets"] if x["name"] == SH)
+    t_ = EB._table(model, SH)
+    v_ = vals.get(SH, {})
+    out = {}
+    for r in range(1, s_["maxr"] + 1):
+        words = " ".join(str(v_.get("%d,%d" % (r, c)) or "") for c in range(1, t_["amount_c"]))
+        if re.search(r"total", words, re.I) and not words.strip().upper().startswith(LABEL):
+            out[words.strip()[:60]] = v_.get("%d,%d" % (r, t_["amount_c"]))
+    pr = next((x for x in EB._progress(model, vals, inp) if x["sheet"] == SH), {})
+    out["(section final row)"] = (pr.get("final") or {}).get("value")
+    return out
+
+
 show("before")
+tot0 = sheet_totals()
+print("sheet totals before:", tot0)
 # 1) authority fees held
 if not EB.fees_held(EB._inputs(b)):
     EB.set_fee_hold(b.id, {"claim": False}, db, admin)
+fmt, model, inp, vals = state()
+fe = EB._fees(model, vals, inp)
+if any((x["total"] or 0) or ((x["cover"] or {}).get("value") or 0) for x in fe):
+    db.rollback()
+    sys.exit("Authorities are not 0.00 after the switch (a carried line?) - nothing saved: "
+             + str([(x["total"], (x["cover"] or {}).get("value")) for x in fe]))
 # 2) the VO-05 total row
 fmt, model, inp, vals = state()
 s = next(x for x in model["sheets"] if x["name"] == SH)
@@ -87,8 +111,14 @@ else:
     ka, kn, kt = "%d,%d" % (at, t["amount_c"]), "%d,%d" % (at, t["tot_c"] + 2), "%d,%d" % (at, t["tot_c"] + 3)
     print("VO-05 total row %d: amount %s, this month %s, to date %s" % (at, vv.get(ka), vv.get(kn), vv.get(kt)))
 show("after ")
+tot1 = sheet_totals()
+print("sheet totals after: ", tot1)
+if tot1 != tot0:
+    db.rollback()
+    sys.exit("A total on the Cost Proposal Log changed with the new row (it would count VO-05 twice) - nothing saved.")
 if not APPLY:
     db.rollback()
     print("Dry run - nothing saved. Add --apply to save.")
 else:
+    REAL_COMMIT()
     print("Saved.")

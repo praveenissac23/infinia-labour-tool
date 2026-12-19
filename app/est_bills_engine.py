@@ -3795,6 +3795,22 @@ def _fmt_shift(inp, out, fn):
         out["_brk"] = b
 
 
+def _held_moved(held, f):
+    """Authority fees held on a bill (switch off, 19/12/2026) follow their rows when rows are put in or taken out."""
+    out = []
+    for h in held or []:
+        r = int(h["r"])
+        nr = f(r)
+        if nr is None:
+            continue
+        cells = {}
+        for k, x in (h.get("cells") or {}).items():
+            c = k.split(",")[1]
+            cells[f"{nr},{c}"] = x
+        out.append(dict(h, r=nr, cells=cells))
+    return out
+
+
 def shift_inputs(inp, sheet, at, n):
     """A sheet's typed cells after n rows are put in before row `at`: keys below move down, formulas typed on the
     sheet follow, the hidden-row list too."""
@@ -3809,6 +3825,8 @@ def shift_inputs(inp, sheet, at, n):
     for hk in ("_hide", "_heads", "_blank"):
         if out.get(hk):
             out[hk] = [r + n if r >= at else r for r in out[hk]]
+    if out.get("_held") is not None:
+        out["_held"] = _held_moved(out["_held"], lambda r: r + n if r >= at else r)
     for k_ in FMT_EXTRA:
         out.pop(k_, None)
     _fmt_shift(inp or {}, out, lambda r: r + n if r >= at else r)
@@ -3867,6 +3885,8 @@ def drop_added(inputs, sheet, row):
         if k.startswith("_") and k not in ("_hide", "_heads", "_blank", "_rows") + FMT_EXTRA:
             out[k] = v
     _fmt_shift(inp, out, lambda r: None if r == row else (r - 1 if r > row else r))
+    if inp.get("_held") is not None:
+        out["_held"] = _held_moved(inp["_held"], lambda r: None if r == row else (r - 1 if r > row else r))
     if rows:
         out["_rows"] = rows
     res = dict(inputs); res[sheet] = out

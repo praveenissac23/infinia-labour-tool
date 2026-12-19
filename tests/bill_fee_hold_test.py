@@ -100,6 +100,16 @@ if u.status_code == 200:
 log = c.get("/audit-log", headers=H)
 ck("the switch is in the activity log", "held - not claimed" in log.text if log.status_code == 200 else True, log.text[:200])
 
+# rows put in above the held lines (another line, a carried line taken off): ON still puts each fee back on its own line
+c.post(f"{U}/fees/hold", headers=H, json={"claim": False})
+c.post(f"{U}/rows", headers=H, json={"sheet": SH, "at": 1, "n": 1})
+b = c.post(f"{U}/fees/hold", headers=H, json={"claim": True}).json()
+fe = b["fees"][0]
+ck("rows moved while held: ON puts the fees back on their own lines", round(fe["total"], 2) == 540
+   and [x["desc"]["value"] for x in fe["rows"] if not x["head"]][:2] == ["DM inspection fee", "DEWA meter fee"] and fe["rows"][0]["head"],
+   [(x["r"], x["desc"]["value"], x["amount"]["value"]) for x in fe["rows"]])
+b = c.post(f"{U}/fees/hold", headers=H, json={"claim": False}).json()
+
 # the next bill claims them once
 c.post(f"{U}/status", headers=H, json={"status": "Submitted"})
 b2 = c.post("/store/est/ipa/new", headers=H, json={"project_id": pid, "format_id": fid}).json()
@@ -111,5 +121,7 @@ mine = [x for x in fe2["rows"] if not x["head"] and x["desc"]["value"]]
 ck("next bill: the held fees are this bill's lines, 540.00", [x["desc"]["value"] for x in mine] == ["DM inspection fee", "DEWA meter fee"] and round(fe2["total"], 2) == 540
    and (fe2["cover"] or {}).get("value") == 540 and not fe2["hold"], ([(x["r"], x["desc"]["value"], x["amount"]["value"]) for x in fe2["rows"]], fe2["total"]))
 ck("next bill: not claimed in earlier bills too", not any(x.get("desc") in ("DM inspection fee", "DEWA meter fee") for x in fe2["earlier"]), fe2["earlier"])
+r = c.post(f"{U}/fees/hold", headers=H, json={"claim": True})
+ck("once the next bill is made, Bill 12 cannot claim them as well", r.status_code == 400 and "later bill" in r.text, r.text[:200])
 print("\nall passed" if not FAIL else f"\n{len(FAIL)} failed")
 sys.exit(1 if FAIL else 0)
