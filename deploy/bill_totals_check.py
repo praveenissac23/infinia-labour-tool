@@ -9,9 +9,10 @@ import main  # noqa: F401
 import est_bills as EB, estimation as E
 from database import SessionLocal
 
-db = SessionLocal()
+db = SessionLocal(autoflush=False)
+db.commit = lambda: None          # an old format re-read on the way saves its model - not here: nothing is written
 names = {p.id: p.code for p in db.query(E.EstProject).all()}
-ids = [b.id for b in db.query(EB.EstBill).order_by(EB.EstBill.project_id, EB.EstBill.id).all()]
+ids = [i for (i,) in db.query(EB.EstBill.id).order_by(EB.EstBill.project_id, EB.EstBill.id)]
 diff = 0
 for bid in ids:
     b = db.get(EB.EstBill, bid)
@@ -19,7 +20,10 @@ for bid in ids:
         fmt = db.get(EB.EstBillFormat, b.format_id)
         inp = EB._inputs(b)
         model = EB._bill_model(fmt, inp)
-        _, vals = EB._calc(model, inp)
+        if (b.status or "Draft") in EB.OPEN_STATUS:
+            _, vals = EB._calc(model, inp)
+        else:                                   # a bill sent: worked out as it is shown and printed
+            vals = EB.BE.calculate(model, inp)
         td = model["map"]["total_due"]
         now = vals.get(td["sheet"], {}).get(f"{td['r']},{td['c']}")
         now = round(float(now or 0), 2)
@@ -30,5 +34,5 @@ for bid in ids:
     if abs(now - saved) > 0.5:
         diff += 1
         print(f"{names.get(b.project_id)} bill {b.label} ({b.status}): saved {saved:,.2f}  now {now:,.2f}")
-    db.expire_all(); gc.collect()
+    db.rollback(); db.expire_all(); gc.collect()
 print(f"{len(ids)} bills checked, {diff} different")
