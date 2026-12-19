@@ -100,6 +100,8 @@ vline = next((int(k.split(",")[0]) for k, x in S.items() if x == "Variation for 
 vo3 = next((int(k.split(",")[0]) for k, x in S.items() if x == "Variation attributable to increased material costs"), None)
 ck("Summary: V05 line under V03, 283,750 linked", vline and vo3 and vline == vo3 + 2 and round(S.get(f"{vline},3") or 0, 2) == 283750 and S.get(f"{vline - 1},2") == "VARIATION ORDER - 05",
    (vo3, vline, S.get(f"{vline},3") if vline else None))
+romans = [S[k] for k in sorted((k for k, x in S.items() if k.endswith(",1") and isinstance(x, str) and VS.ROMAN_RE.match(x.strip() or "-")), key=lambda k: int(k.split(",")[0]))]
+ck("Summary: sections numbered I, II, III ... with no gap", romans == [VS._roman(n) for n in range(1, len(romans) + 1)] and romans[-1] == VS._roman(len(romans)), romans)
 hid = set(int(x) for x in (i_.get("V05") or {}).get("_hide") or [])
 ck("V05: no discount, grand total hidden; V03's own rows hidden", all(r in hid for r in (tot_r + 1, tot_r + 2)), sorted(hid)[-5:])
 # 50% on item 11

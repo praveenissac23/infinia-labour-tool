@@ -180,6 +180,7 @@ def move(db, b, user, *, log_sheet, heading_re, model_sheet, new_sheet, title, p
         b.inputs = json.dumps(inp)
         db.flush()
         summary = {"line_row": link_r + 2}
+        renumber_summary(db, b)
     fmt, model, inp, vals = _state(db, b)
     b.inputs = json.dumps(inp)
     EB._save_totals(b, model, vals)
@@ -199,6 +200,40 @@ def _next_roman(s):
     for i, ch in enumerate(s):
         n += -m[ch] if i + 1 < len(s) and m[s[i + 1]] > m[ch] else m[ch]
     n += 1
+    out = ""
+    for v, t in _R:
+        while n >= v:
+            out += t; n -= v
+    return out
+
+
+ROMAN_RE = re.compile(r"^(?=[IVXLC]+$)C{0,3}(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$")
+
+
+def renumber_summary(db, b):
+    """The Summary's sections numbered I, II, III ... again in order (a section taken off - VO-05 and its sub-headings
+    copied there when they went on the Cost Proposal Log - leaves a gap otherwise). Returns [(row, was, now)]."""
+    fmt, model, inp, vals = _state(db, b)
+    sm = next((x for x in model["sheets"] if x["name"].strip().lower() == "summary"), None)
+    if not sm:
+        return []
+    v = vals.get(sm["name"], {})
+    rows = sorted(int(k.split(",")[0]) for k, x in v.items() if k.endswith(",1") and isinstance(x, str) and x.strip() and ROMAN_RE.match(x.strip()))
+    smi = inp.setdefault(sm["name"], {})
+    changed = []
+    for n, r in enumerate(rows, 1):
+        want = _roman(n)
+        was = v.get(f"{r},1").strip()
+        if was != want:
+            smi[f"{r},1"] = want
+            changed.append((r, was, want))
+    if changed:
+        b.inputs = json.dumps(inp)
+        db.flush()
+    return changed
+
+
+def _roman(n):
     out = ""
     for v, t in _R:
         while n >= v:

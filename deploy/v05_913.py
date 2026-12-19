@@ -41,6 +41,8 @@ def picture(tag):
 
 
 sec0, all0, rcv0, due0 = picture("before")
+inputs_before = b.inputs
+hist0 = db.query(EB.func.max(EB.EstBillHist.id)).scalar() or 0
 try:
     res = VS.move(db, b, admin, log_sheet="Cost Proposal Log", heading_re=r"VARIATION ORDER\s*-\s*0?5\b", model_sheet="V03", new_sheet="V05",
                   title="V05: Variation for VRF System & Revised Basement Layout",
@@ -63,6 +65,16 @@ if sec1.get("V05") != (283750.0, 14):
 cpl0, cpl1 = sec0.get("Cost Proposal Log"), sec1.get("Cost Proposal Log")
 if not cpl1 or abs(cpl1[0] - (cpl0[0] - 283750)) > 0.01 or cpl1[1] != cpl0[1] - 14:
     bad.append(f"Cost Proposal Log {cpl0} -> {cpl1}")
+fmt, model, inp, vals = VS._state(db, b)
+V = vals.get("V05", {})
+TITLE = "V05: Variation for VRF System & Revised Basement Layout"
+if not any(V.get(f"{r},1") == TITLE for r in range(1, 6)):
+    bad.append("the V05 title is not on the sheet: " + str([V.get(f"{r},1") for r in range(1, 6)]))
+if not any(str(V.get(f"{r},1") or "").endswith("FOR MR. ASIF AKBAR ALI DUNGERPURWALA") for r in range(1, 6)):
+    bad.append("the V05 project name row is not set")
+S = vals.get("Summary", {})
+print("Summary sections now:", " | ".join(f"{S.get(f'{r},1')} {str(S.get(f'{r},2') or '')[:40]}" for r in sorted(int(k.split(',')[0]) for k, x in S.items()
+      if k.endswith(",1") and isinstance(x, str) and VS.ROMAN_RE.match(x.strip() or "-"))))
 # a trial 50% on V05 item 11 - worked out, never saved
 fmt, model, inp, vals = VS._state(db, b)
 t = next(x for x in EB._progress(model, vals, inp) if x["sheet"] == "V05")
@@ -78,6 +90,10 @@ if bad:
     db.rollback()
     sys.exit("Stopped - nothing saved: " + "; ".join(bad))
 if APPLY:
+    # one undo step for the whole move (not 40 small ones, some of which would leave the bill half moved)
+    db.query(EB.EstBillHist).filter(EB.EstBillHist.bill_id == b.id, EB.EstBillHist.id > hist0).delete(synchronize_session=False)
+    db.add(EB.EstBillHist(bill_id=b.id, user_id=admin.id, label="VO-05 moved to its own sheet V05", page="sheets", sheet="V05",
+                          before=inputs_before, after=b.inputs, state="done"))
     E.M.log_action(db, admin.id, "est_bill_vo_sheet", "913 bill 12: VO-05 moved from the Cost Proposal Log onto its own sheet V05 (a copy of V03)")
     REAL_COMMIT()
     print("Saved.")
