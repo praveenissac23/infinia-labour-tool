@@ -96,7 +96,9 @@ own = [x for x in fe2["rows"] if not x["head"] and not x["carry"] and x["amount"
 ck("next bill: Telecom fee and DEWA connection under 'Claimed in earlier bills' (grey), no line of its own typed yet",
    any(e.get("desc") == "Telecom fee" for e in fe2["earlier"]) and any(e.get("desc") == "DEWA connection" for e in fe2["earlier"]) and not own,
    ([e.get("desc") for e in fe2["earlier"]], [x["desc"]["value"] for x in own]))
-ck("(bill 9 not paid yet: its 360.00 carried as one read-only line, as before)", any(x["carry"] and x["amount"]["value"] == 360 for x in fe2["rows"]) and fe2["total"] == 360 and not fe2["differs"], fe2["total"])
+ck("(bill 9 not paid yet: its 360.00 carried - one read-only line per fee entered in it, 21/12/2026)",
+   round(sum(x["amount"]["value"] or 0 for x in fe2["rows"] if x["carry"]), 2) == 360 and len([x for x in fe2["rows"] if x["carry"]]) == 2 and fe2["total"] == 360 and not fe2["differs"],
+   [(x["desc"]["value"], x["amount"]["value"]) for x in fe2["rows"] if x["carry"]])
 
 # ---- 909 Interim Bill 10 as it is on live (made before this change: Telecom fee typed on row 28 of APP C) ---------
 db.delete(db.get(EB.EstBill, bid)); db.commit()        # live has no earlier bill made in the app (IPA 09 was uploaded)

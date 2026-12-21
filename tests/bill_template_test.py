@@ -118,7 +118,7 @@ typed2 = [x for x in fe2["rows"] if not x["head"] and not x["carry"] and x["desc
 ck("3 IPA 2: the fee claimed in IPA 1 shows as claimed in earlier bills and is not typed again on IPA 2",
    any(e.get("desc") == "Change Contractor Fee" for e in fe2["earlier"]) and not typed2, (fe2["earlier"], typed2))
 ck("...while IPA 1 is not paid it is carried as Pending (the rule of 10/11/2026), and only that",
-   [(x["desc"]["value"], x["amount"]["value"]) for x in fe2["rows"] if x["carry"]] == [("Carried from Payment Application No 1 (Pending)", 520.0)] and fe2["total"] == 520,
+   [(x["desc"]["value"], x["amount"]["value"]) for x in fe2["rows"] if x["carry"]] == [("Carried from IPA 01 (Pending) - Change Contractor Fee", 520.0)] and fe2["total"] == 520,
    [(x["desc"]["value"], x["amount"]["value"]) for x in fe2["rows"]])
 ck("2 IPA 2: previous payments has IPA 1 only", [d for d, a in pays(b2)] == ["Payment Application No 1"], pays(b2))
 

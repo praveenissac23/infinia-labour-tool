@@ -783,7 +783,53 @@ def _carry_of(bill):
     return out
 
 
+def _own_fee_lines(db, bill):
+    """The authority fees ENTERED in a bill - its own lines under its heading, never lines it carried itself
+    (21/12/2026, 912: a fee carried from IPA 08 was carried again by IPA 9, 10 and 11). [{"desc", "ref", "amount"}]"""
+    key = ("own", bill.id, str(bill.updated_at), bill.inputs and len(bill.inputs))
+    if key in _FEES_CACHE:
+        return _FEES_CACHE[key]
+    out = []
+    try:
+        fmt = db.get(EstBillFormat, bill.format_id)
+        inp = _inputs(bill)
+        model = _bill_model(fmt, inp)
+        if (bill.status or "Draft") in OPEN_STATUS:
+            inp, values = _calc(model, inp)
+        else:
+            values = BE.calculate(model, inp)             # a bill sent: its figures as it went out
+        for t in model.get("map", {}).get("fees", []):
+            sh, cols = t["sheet"], t["cols"]
+            v = values.get(sh, {})
+            for r, k in BE.fee_bill_rows(model, inp, t):
+                if k != "line":
+                    continue
+                d = " ".join(str(v.get(f"{r},{cols['desc']}") or "").split())
+                a = v.get(f"{r},{cols['amount']}")
+                if CARRY_RE.match(d) or not isinstance(a, (int, float)) or not a:
+                    continue
+                ref = " ".join(str(v.get(f"{r},{cols['ref']}") or "").split()) if cols.get("ref") else ""
+                out.append({"desc": d, "ref": ref, "amount": round(float(a), 2)})
+    except Exception:
+        out = []
+    _FEES_CACHE[key] = out
+    if len(_FEES_CACHE) > 200:
+        _FEES_CACHE.pop(next(iter(_FEES_CACHE)))
+    return out
+
+
+def _bill_tag(n):
+    return f"IPA {int(n):02d}"
+
+
+def _carry_key(c):
+    return (str(c.get("from")), (c.get("ref") or c.get("desc") or "").strip().upper())
+
+
 def _carry_wanted(db, b, model, inputs, values):
+    """The fees to carry onto this bill: for every earlier bill still Pending on its payments list, the fees ENTERED
+    in that bill (never ones it carried itself), one line each, named after that bill - each claimed once: not when a
+    bill already sent carried it, nor when another bill being made carries it now (21/12/2026)."""
     pend = BE.pending_rows(model, inputs)
     if not pend:
         return []
@@ -791,6 +837,9 @@ def _carry_wanted(db, b, model, inputs, values):
     if b.contract_id:
         q = q.filter(EstBill.contract_id == b.contract_id)
     others = q.all()
+    sent = {_carry_key(c) for o in others if (o.status or "Draft") not in OPEN_STATUS for c in _carry_of(o)}
+    sent_src = {str(c.get("from")) for o in others if (o.status or "Draft") not in OPEN_STATUS for c in _carry_of(o) if not (c.get("ref") or c.get("desc"))}
+    open_now = {_carry_key(c) for o in others if (o.status or "Draft") in OPEN_STATUS for c in _carry_of(o) if (c.get("ref") or c.get("desc"))}
     want = []
     for p in model.get("map", {}).get("payments", []):
         dc = p["cols"].get("desc")
@@ -804,20 +853,23 @@ def _carry_wanted(db, b, model, inputs, values):
             cand = [o for o in others if (str(o.label or "").strip() == str(n) or o.seq == n) and (not b.seq or (o.seq or 0) < b.seq)]
             x = next((o for o in cand if str(o.label or "").strip() == str(n)), cand[0] if cand else None)
             if x:
-                src, amt = x.id, _fees_total_of(db, x)
+                src, lines = x.id, _own_fee_lines(db, x)
             else:                                       # a bill from before the app: its lines under "IPA 08" on this Appendix B
-                src, amt = f"sheet:{n}", _fees_in_sheet(model, values, inputs, n)
-            if any((o.status or "Draft") not in OPEN_STATUS and any(c.get("from") == src for c in _carry_of(o)) for o in others):
-                continue                                # claimed on a bill already sent: never twice
-            if amt:
-                want.append({"from": src, "label": label, "amount": amt})
+                src, lines = f"sheet:{n}", _fees_lines_in_sheet(model, values, inputs, n)
+            if str(src) in sent_src:
+                continue                                # carried as one sum on a bill already sent (before 21/12/2026)
+            for ln in lines:
+                c = {"from": src, "label": _bill_tag(n), "desc": ln["desc"], "ref": ln["ref"], "amount": ln["amount"]}
+                if _carry_key(c) in sent or _carry_key(c) in open_now:
+                    continue                            # claimed already - never twice
+                want.append(c)
     return want
 
 
-def _fees_in_sheet(model, values, inputs, n):
-    """An earlier bill's authority fees as its lines stand on this bill's Appendix B: the amounts under its heading
-    ("IPA 08", "IPA 8", "Bill 8") down to the next heading - carried lines left out."""
-    tot = 0.0
+def _fees_lines_in_sheet(model, values, inputs, n):
+    """An earlier bill's authority fees as its lines stand on this bill's Appendix B: the lines under its heading
+    ("IPA 08", "IPA 8", "Bill 8") down to the next heading - carried lines left out. [{"desc", "ref", "amount"}]"""
+    out = []
     for t in model.get("map", {}).get("fees", []):
         sh, cols = t["sheet"], t["cols"]
         vals = values.get(sh, {})
@@ -829,9 +881,54 @@ def _fees_in_sheet(model, values, inputs, n):
                 m = re.search(r"(\d+)\s*$", d.strip())
                 inside = bool(m and int(m.group(1)) == n)
                 continue
-            if inside and isinstance(a, (int, float)) and not (isinstance(d, str) and CARRY_RE.match(d)):
-                tot += a
-    return round(tot, 2)
+            if inside and isinstance(a, (int, float)) and a and not (isinstance(d, str) and CARRY_RE.match(d)):
+                ref = " ".join(str(vals.get(f"{r},{cols['ref']}") or "").split()) if cols.get("ref") else ""
+                out.append({"desc": " ".join(str(d or "").split()), "ref": ref, "amount": round(float(a), 2)})
+    return out
+
+
+def _fees_in_sheet(model, values, inputs, n):
+    return round(sum(x["amount"] for x in _fees_lines_in_sheet(model, values, inputs, n)), 2)
+
+
+def _carry_origin(db, b, n):
+    """Where a carried fee really came from: bill n, or - when bill n entered no fee itself and only carried one -
+    the bill it carried from, and so on back (912: IPA 11 <- 10 <- 09 <- 08). Returns the bill's label or None."""
+    q = db.query(EstBill).filter(EstBill.project_id == b.project_id)
+    if b.contract_id:
+        q = q.filter(EstBill.contract_id == b.contract_id)
+    bills = q.all()
+    by_label = {str(x.label or "").strip(): x for x in bills}
+    by_id = {x.id: x for x in bills}
+    x, seen = by_label.get(str(n)), set()
+    while x is not None and x.id not in seen:
+        seen.add(x.id)
+        if _own_fee_lines(db, x):
+            return str(x.label or "").strip()
+        src = next((c.get("from") for c in _carry_of(x) if isinstance(c.get("from"), int)), None)
+        if src is None:
+            return str(x.label or "").strip()
+        x = by_id.get(src)
+    return None
+
+
+def _mark_carried_copies(db, b, out):
+    """In "Claimed in earlier bills": a carried line is a copy of another bill's fee, not a fee of its own - said so,
+    with the bill it really came from (21/12/2026)."""
+    for t in out.get("fees") or []:
+        for e in t.get("earlier") or []:
+            d = str(e.get("desc") or "")
+            m = CARRY_RE.match(d)
+            if not m:
+                continue
+            nums = re.findall(r"\d+", m.group(1))
+            org = _carry_origin(db, b, int(nums[-1])) if nums else None
+            e["note"] = f"carried copy of {_bill_tag(org) if org and org.isdigit() else (org or 'an earlier')} fee - not a new fee"
+    return out
+
+
+def _carry_text(w):
+    return f"Carried from {w['label']} (Pending)" + (f" - {w['desc']}" if w.get("desc") else "")
 
 
 def mark_unpaid_pending(model, inputs):
@@ -916,8 +1013,8 @@ def _sync_carry(db, b, fmt, inputs):
     want = _carry_wanted(db, b, model, inputs, values)
     tab = next((x for x in _fees(model, values, inputs) if x["sheet"] == sh), None)
     cur = [x["r"] for x in (tab["rows"] if tab else []) if x.get("carry")]
-    if [w["amount"] for w in want] == [w.get("amount") for w in ((inputs.get(sh) or {}).get("_carry") or [])] and len(cur) == len(want):
-        ok = all(" ".join(str((inputs.get(sh) or {}).get(f"{r},{cols['desc']}") or "").split()) == f"Carried from {w['label']} (Pending)" for r, w in zip(cur, want))
+    if [(w["amount"], w.get("ref"), w.get("desc")) for w in want] == [(w.get("amount"), w.get("ref"), w.get("desc")) for w in ((inputs.get(sh) or {}).get("_carry") or [])] and len(cur) == len(want):
+        ok = all(" ".join(str((inputs.get(sh) or {}).get(f"{r},{cols['desc']}") or "").split()) == " ".join(_carry_text(w).split()) for r, w in zip(cur, want))
         if ok:
             return inputs
     # fewer wanted: the extra lines come out (bottom first)
@@ -946,9 +1043,9 @@ def _sync_carry(db, b, fmt, inputs):
         cur.append(at)
     inp = inputs.setdefault(sh, {})
     for r, w in zip(cur, want):
-        inp[f"{r},{cols['desc']}"] = f"Carried from {w['label']} (Pending)"
+        inp[f"{r},{cols['desc']}"] = _carry_text(w)
         if cols.get("ref"):
-            inp[f"{r},{cols['ref']}"] = ""
+            inp[f"{r},{cols['ref']}"] = w.get("ref") or ""
         inp[f"{r},{cols['amount']}"] = w["amount"]
     if want:
         inp["_carry"] = want
@@ -2249,14 +2346,19 @@ def get_bill(bid: int, db: Session = Depends(get_db), user: models.User = E.VIEW
     if (b.status or "Draft") in OPEN_STATUS:
         fixed = BE.with_fee_totals(model, inputs)        # a "Current Bill" sub-total taking in earlier bills' fees (19/12/2026)
         if fixed is not inputs:
-            _undo_skip()
-            inputs, values = _calc(model, fixed)
-            b.inputs = json.dumps(inputs)
-            _save_totals(b, model, values)
-            db.commit()
+            new_in, new_v = _calc(model, fixed)
+            old_v = BE.calculate(model, inputs)
+            fee_of = lambda vv: [round(float(vv.get(t["sheet"], {}).get(f"{t['total_row']},{t['cols']['amount']}") or 0), 2)
+                                 for t in model.get("map", {}).get("fees", [])]
+            if fee_of(new_v) != fee_of(old_v) or abs((_facts(model, new_v).get("total_due") or 0) - (b.total_due or 0)) >= 0.005:
+                _undo_skip()                             # saved only when it changes what the bill claims
+                inputs = new_in
+                b.inputs = json.dumps(inputs)
+                _save_totals(b, model, new_v)
+                db.commit()
     values = BE.calculate(model, inputs)
     users = {u.id: (u.full_name or u.username) for u in db.query(models.User).all()}
-    return _bill_out(b, fmt, model, values, inputs, users, _sig_store(db))
+    return _mark_carried_copies(db, b, _bill_out(b, fmt, model, values, inputs, users, _sig_store(db)))
 
 
 @router.get("/store/est/ipa/bill/{bid}/sheet/{i}")
