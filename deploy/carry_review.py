@@ -38,13 +38,14 @@ for p in db.query(E.EstProject).order_by(E.EstProject.code).all():
                 if k != "line" or not m or not isinstance(a, (int, float)) or not a:
                     continue
                 nums = re.findall(r"\d+", m.group(1))
-                org = EB._carry_origin(db, b, int(nums[-1])) if nums else None
+                org = EB._carry_origin(db, b, int(nums[-1]), bills) if nums else None
                 chains.setdefault(org or "?", []).append((b.label, b.status, float(a), d))
     for org, rows in chains.items():
         if len(rows) < 2:
             continue
         found += 1
-        own = EB._own_fee_lines(db, next((b for b in bills if str(b.label).strip() == str(org)), bills[0])) if org != "?" else []
+        ob = EB._bill_by_no(bills, int(re.findall(r"\d+", org)[-1])) if org != "?" and re.findall(r"\d+", org) else None
+        own = EB._own_fee_lines(db, ob) if ob else []
         refs = ", ".join(f"{x['ref'] or x['desc']} {x['amount']:,.2f}" for x in own) or "-"
         print(f"\n{p.code}: fees of bill {org} ({refs}) carried {len(rows)} times:")
         for lab, st, a, d in rows:
