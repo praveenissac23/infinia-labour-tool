@@ -725,6 +725,13 @@ def list_people(group: str = "", include_left: bool = False, q: str = "",
     rows, counts = [], {k: 0 for k in GROUPS}
     counts["left"] = 0
     mine = allowed_groups(user, "register")
+    # a worker with the company only as words ("Infinia" - most labour, from the attendance sheets) is that
+    # company's too (24/12/2026: Labour 75, Infinia picked, "No one here")
+    co_words = set()
+    if company_id:
+        c_ = db.get(models.Company, company_id)
+        if c_:
+            co_words = {(c_.name or "").strip().lower(), (c_.short_name or "").strip().lower()} - {""}
     for e in db.query(models.Employee).order_by(models.Employee.emp_no).all():
         p = profs.get(e.id)
         g = group_of(e, p)
@@ -743,7 +750,7 @@ def list_people(group: str = "", include_left: bool = False, q: str = "",
                 continue
         elif left and not include_left:
             continue
-        if company_id and e.company_id != company_id:
+        if company_id and e.company_id != company_id and not (e.company_id is None and (e.company or "").strip().lower() in co_words):
             continue
         if q.strip() and q.strip().lower() not in f"{e.emp_no} {e.name} {e.designation or ''} {e.trade or ''}".lower():
             continue
