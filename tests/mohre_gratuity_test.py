@@ -1,4 +1,4 @@
-"""Gratuity as MOHRE works it out (owner, 25/12/2026, after F-742: MOHRE 1,408 against the portal's 1,336.71):
+"""Labour's gratuity as MOHRE works it out (owner, 25/12/2026, after F-742: MOHRE 1,408 against the portal's 1,336.71):
 every day from joining to the last working day counts - absences, unpaid leave, days entered before the app included -
 for anyone leaving on or after 26/12/2026; leavers before keep their figure.
     python3 tests/run_all.py mohre_gratuity
@@ -34,6 +34,12 @@ ck("last day 26/12/2026: every day counts (736 days), 1,411.51", g["unpaid_days"
 e.terminated_on = date(2026, 12, 20); db.commit()
 g = main.gratuity_detail(e, db)
 ck("someone who left before keeps the old figure", g["unpaid_days"] == 38 and not g["mohre"], g["unpaid_days"])
+# office staff: absences stay unpaid leave, out of service (unchanged)
+o = models.Employee(emp_no="MG-2", name="DEMO OFFICE", staff=True, pay_group="staff", basic_salary=3000, total_salary=4000, active=True,
+                    joined_on=date(2024, 12, 21), past_not_service=10)
+db.add(o); db.commit()
+g = main.gratuity_detail(o, db, date(2027, 1, 31))
+ck("office staff after 26/12/2026: days out of service stay out (10), no MOHRE rule", g["unpaid_days"] == 10 and not g["mohre"], (g["unpaid_days"], g["mohre"]))
 db.close()
 print("\nall passed" if not FAIL else f"\n{len(FAIL)} failed")
 sys.exit(1 if FAIL else 0)

@@ -12185,13 +12185,15 @@ def day_basic_rule(e, end=None):
 LEAVE_IS_SERVICE_FROM = date(2026, 12, 19)   # owner, 19/12/2026: annual leave counts as service again (UAE law)
 
 
-ALL_DAYS_SERVICE_FROM = date(2026, 12, 26)   # owner, 25/12/2026: gratuity matches MOHRE - every service day counts
+ALL_DAYS_SERVICE_FROM = date(2026, 12, 26)   # owner, 25/12/2026: labour's gratuity matches MOHRE - every service day counts
 
 
 def all_days_are_service(e, end=None):
-    """Every day of service counts for gratuity, as MOHRE's calculation - anyone whose last working day is on or after
+    """LABOUR only: every day of service counts for gratuity, as MOHRE's calculation - anyone whose last working day is on or after
     26/12/2026 (or still working). Leavers before then keep the figure they were settled on (F-742 was settled
     25/12/2026 with an adjustment line to MOHRE's figure)."""
+    if getattr(e, "staff", False):
+        return False                  # office and local staff: absences are unpaid leave, out of service (as before)
     left = end or getattr(e, "terminated_on", None)
     return not (left and left < ALL_DAYS_SERVICE_FROM)
 
@@ -12306,7 +12308,7 @@ def gratuity_detail(e, db=None, upto=None):
         out["first_year_counted"] = fy_unpaid
     out["mohre"] = False
     if all_days_are_service(e, end):
-        # owner, 25/12/2026: gratuity as MOHRE works it out - every day from joining to the last working day counts,
+        # owner, 25/12/2026: labour's gratuity as MOHRE works it out - every day from joining to the last working day counts,
         # absences, unpaid leave and days entered before the app included (F-742: MOHRE 1,408 against 1,336.71)
         unpaid_only = vacation = past = 0.0
         out["first_year_counted"] = 0.0
