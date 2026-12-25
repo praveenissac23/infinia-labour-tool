@@ -3,6 +3,7 @@ import os; sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app
 from datetime import date, timedelta
 from fastapi.testclient import TestClient
 import main, models, auth
+main.ALL_DAYS_SERVICE_FROM = __import__("datetime").date(2099, 1, 1)   # these check the rules before 26/12/2026 (MOHRE rule: mohre_gratuity_test)
 from database import SessionLocal
 FAIL = []
 def ck(l, ok, x=""):

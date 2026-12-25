@@ -1,5 +1,5 @@
-"""Read-only: each current employee's gratuity today - the old rule (annual leave not service, first-year leave all
-out) next to the new one (19/12/2026). Changes nothing. Run from app/ like bill_debug.py."""
+"""Read-only: each current employee's gratuity today - without the MOHRE rule (absence / unpaid days out) next to
+with it (25/12/2026: every service day counts). Changes nothing. Run from app/ like bill_debug.py."""
 import os, sys, warnings
 warnings.filterwarnings("ignore")
 for k in ("INFINIA_NO_SCHED", "INFINIA_NO_PUSH", "INFINIA_NO_MAIL"):
@@ -10,14 +10,14 @@ from database import SessionLocal
 
 db = SessionLocal(autoflush=False)
 db.commit = lambda: None
-rule = M.leave_is_service
+rule = M.all_days_are_service
 tot_old = tot_new = 0.0
 n = 0
 for (eid,) in db.query(models.Employee.id).filter(models.Employee.active == True, models.Employee.terminated_on.is_(None)).order_by(models.Employee.staff.desc(), models.Employee.name):  # noqa: E712
     e = db.get(models.Employee, eid)
-    M.leave_is_service = lambda *a, **k: False
+    M.all_days_are_service = lambda *a, **k: False
     o = M.gratuity_detail(e, db)
-    M.leave_is_service = rule
+    M.all_days_are_service = rule
     g = M.gratuity_detail(e, db)
     if abs(g["amount"] - o["amount"]) >= 0.01:
         n += 1
