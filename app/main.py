@@ -12185,15 +12185,16 @@ def day_basic_rule(e, end=None):
 LEAVE_IS_SERVICE_FROM = date(2026, 12, 19)   # owner, 19/12/2026: annual leave counts as service again (UAE law)
 
 
-ALL_DAYS_SERVICE_FROM = date(2026, 12, 26)   # owner, 25/12/2026: labour's gratuity matches MOHRE - every service day counts
+ALL_DAYS_SERVICE_FROM = date(2026, 12, 26)   # owner, 25/12/2026: F category's gratuity matches MOHRE - every service day counts
+ALL_DAYS_SERVICE_CODES = ("F-",)               # only the F category (codes F-...); D and every other category: not
 
 
 def all_days_are_service(e, end=None):
-    """LABOUR only: every day of service counts for gratuity, as MOHRE's calculation - anyone whose last working day is on or after
+    """F CATEGORY only (codes F-...): every day of service counts for gratuity, as MOHRE's calculation - anyone whose last working day is on or after
     26/12/2026 (or still working). Leavers before then keep the figure they were settled on (F-742 was settled
     25/12/2026 with an adjustment line to MOHRE's figure)."""
-    if getattr(e, "staff", False):
-        return False                  # office and local staff: absences are unpaid leave, out of service (as before)
+    if getattr(e, "staff", False) or not str(getattr(e, "emp_no", "") or "").strip().upper().startswith(ALL_DAYS_SERVICE_CODES):
+        return False                  # every other category (D, office, local staff): absences are unpaid leave, out of service
     left = end or getattr(e, "terminated_on", None)
     return not (left and left < ALL_DAYS_SERVICE_FROM)
 
