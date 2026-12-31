@@ -27,12 +27,16 @@ db.add(models.Employee(emp_no="TT024", name="DEMO ENGINEER", staff=True, pay_gro
 db.commit(); db.close()
 with TestClient(main.app) as c:
     H = {"Authorization": "Bearer " + c.post("/auth/login", data={"username": "lpf", "password": "p"}).json()["access_token"]}
-    r = c.post("/employees/leave", headers=H, json={"emp_no": "TT024", "kind": "vacation", "from": "2026-11-09", "to": "2026-11-22"})
-    ck("vacation entered (saved as unpaid - before one year)", r.status_code == 200, r.text[:200])
+    # saved before the 31/12/2026 rule, as the app did then: "vacation before one year of service"
+    s = SessionLocal(); e = s.query(models.Employee).filter_by(emp_no="TT024").first()
+    for i in range(14):
+        s.add(models.StaffLeave(employee_id=e.id, on_date=date(2026, 11, 9 + i), portion=1.0, kind="unpaid",
+                                reason="Unpaid leave - vacation before one year of service"))
+    s.commit(); s.close()
     c.post("/employees/leave", headers=H, json={"emp_no": "TT024", "kind": "absent", "from": "2026-11-23", "to": "2026-11-23", "portion": 0.5})
     s = SessionLocal(); e = s.query(models.Employee).filter_by(emp_no="TT024").first()
     g0 = main.gratuity_detail(e, s, date(2026, 12, 31)); s.close()
-    ck("before: the 14 days count (earned leave), gratuity paid", g0["first_year_counted"] == 14 and g0["amount"] > 2800, (g0["unpaid_days"], g0["amount"]))
+    ck("first-year leave is out of service (rule of 31/12/2026): no gratuity", g0["first_year_counted"] == 0 and g0["amount"] == 0, (g0["unpaid_days"], g0["amount"]))
     s = SessionLocal(); s.query(models.Setting).filter_by(key="leave_personal_unpaid_20261231").delete(); s.commit(); s.close()   # marked at start-up (no such code there)
     est_onetime.leave_personal_unpaid(SessionLocal, emp_no="TT024")
     s = SessionLocal(); e = s.query(models.Employee).filter_by(emp_no="TT024").first()

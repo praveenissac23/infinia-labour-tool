@@ -138,7 +138,7 @@ dv = T + timedelta(days=20)
 r = c.post("/employees/leave", headers=H, json={"emp_no": "S-102", "kind": "vacation", "from": dv.isoformat(), "to": (dv + timedelta(days=4)).isoformat(), "leave_salary": 5000})
 s = SessionLocal(); kinds = {l.kind for l in s.query(models.StaffLeave).filter_by(employee_id=NEWID).all()}
 ls = s.query(models.PayItem).filter(models.PayItem.employee_id == NEWID).count(); s.close()
-ck("first-year vacation is recorded as unpaid leave", r.status_code == 200 and kinds == {"unpaid"}, (r.text, kinds))
+ck("first-year vacation is refused (no annual leave before one year, 31/12/2026)", r.status_code == 400 and not kinds, (r.text, kinds))
 ck("and no leave salary is added", ls == 0, ls)
 dv2 = T + timedelta(days=200)
 r = c.post("/employees/leave", headers=H, json={"emp_no": "S-102", "kind": "vacation", "from": dv2.isoformat(), "to": (dv2 + timedelta(days=4)).isoformat(), "leave_salary": 5000})

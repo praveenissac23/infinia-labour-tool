@@ -217,13 +217,13 @@ def seed_leave_september(S):
 def seed_leave_october(S):
     call("POST", "/employees/leave", {"emp_no": "IC104", "kind": "vacation", "from": "2026-10-05", "to": "2026-10-18",
                                       "leave_salary": 16000, "notes": "Annual vacation - Kerala"})
-    call("POST", "/employees/leave", {"emp_no": "IC105", "kind": "vacation", "from": "2026-10-14", "to": "2026-10-16",
-                                      "leave_salary": 1500, "notes": "Asked as vacation"})   # first year -> unpaid
+    call("POST", "/employees/leave", {"emp_no": "IC105", "kind": "unpaid", "from": "2026-10-14", "to": "2026-10-16",
+                                      "notes": "Asked as vacation"})   # first year: no annual leave -> unpaid
     call("POST", "/employees/leave", {"emp_no": "IC102", "kind": "holiday", "on_date": "2026-10-01"})
     call("POST", "/employees/leave", {"emp_no": "IC108", "kind": "sick", "on_date": "2026-10-20"})
     call("POST", "/employees/leave", {"emp_no": "IC103", "kind": "sick", "from": "2026-10-12", "to": "2026-10-13",
                                       "pay_rule": "paid", "certificate": True, "notes": "Marked paid by HR"})
-    LOG.append("absences October: 5 entries (IC105 first-year vacation -> unpaid)")
+    LOG.append("absences October: 5 entries (IC105 first-year leave as unpaid)")
 
 
 def seed_leave_register(S):

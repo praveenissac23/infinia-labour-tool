@@ -12255,7 +12255,9 @@ def _first_year_leave(db, e, upto):
             days.append((d, n, "vacation"))
     used = counted_unpaid = out_vac = 0.0
     for d, n, kind in days:
-        ok = max(min(n, _earned_by(e, d) - used), 0.0)
+        # office and local staff: no annual leave before one year (owner, 31/12/2026) - leave taken then is unpaid
+        # leave, out of service (IC024, IC023, IC025); labour keeps the earned-leave limit of 19/12/2026
+        ok = 0.0 if (e.staff and STAFF_FIRST_YEAR_OUT) else max(min(n, _earned_by(e, d) - used), 0.0)
         used += ok
         if kind == "unpaid":
             counted_unpaid += ok
@@ -13696,6 +13698,10 @@ def sync_spell_days(db, r, user):
         days = sorted(have) if r.status in ("approved", "returned") else []
     kind = LEAVE_TYPE_KIND.get(r.leave_type or "annual", "unpaid")
     why = None
+    if kind == "vacation" and e and r.leave_on and annual_leave_from(e) and r.leave_on < annual_leave_from(e) \
+            and r.status in ("approved", "returned") and days \
+            and not any("before one year of service" in (l.reason or "") for l in have.values()):   # old spells still save
+        raise HTTPException(status_code=400, detail=no_annual_leave_msg(e))
     if kind == "vacation" and e and _first_year_unpaid(e, r.leave_on):
         kind, why = "unpaid", "Unpaid leave - vacation before one year of service"
     elif kind == "unpaid" and e and (r.leave_type or "") == "unpaid" and _first_year_unpaid(e, r.leave_on) and \
@@ -13789,13 +13795,32 @@ def _first_year_unpaid(e, start):
     return start < anniversary
 
 
+STAFF_FIRST_YEAR_OUT = True     # read-only comparison scripts switch it off to show the old figures
+
+
+def annual_leave_from(e):
+    """Owner, 31/12/2026: no annual leave for office and local staff until 365 days after joining. The first day
+    annual leave can be taken, or None when the rule does not apply (labour, no joining date)."""
+    j = getattr(e, "joined_on", None)
+    if not (getattr(e, "staff", False) and j):
+        return None
+    try:                                     # the same day as the first-year rule everywhere else
+        return j.replace(year=j.year + 1)
+    except ValueError:                       # 29 February
+        return j.replace(year=j.year + 1, day=28)
+
+
+def no_annual_leave_msg(e):
+    return (f"No annual leave before one year of service - {e.name} can take annual leave from "
+            f"{annual_leave_from(e).strftime('%d/%m/%Y')}. Leave before then is unpaid leave: enter it as Unpaid leave.")
+
+
 def _write_entry(db, e, payload, user, batch=None, replacing=()):
     kind, rule, start, end, portion, reason = _leave_from_payload(payload)
     if e.staff:
         payload = {**payload, "air_ticket": 0}   # air ticket allowance is for labour only
-    if kind == "vacation" and _first_year_unpaid(e, start):
-        kind, reason = "unpaid", "Unpaid leave - vacation before one year of service"
-        payload = {**payload, "leave_salary": 0, "air_ticket": 0}
+    if kind == "vacation" and annual_leave_from(e) and start < annual_leave_from(e):
+        raise HTTPException(status_code=400, detail=no_annual_leave_msg(e))
     days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
     _guard_months(db, e, days + [r.on_date for r in replacing])
     taken = {l.on_date for l in db.query(models.StaffLeave).filter(
