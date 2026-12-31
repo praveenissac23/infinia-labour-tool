@@ -41,6 +41,12 @@ with TestClient(main.app) as c:
     ck("after: 17.1 days out, under one year, no gratuity", abs(g["unpaid_days"] - 17.1) < 0.01 and g["amount"] == 0, (g["unpaid_days"], g["amount"]))
     ck("the days are still unpaid leave (pay unchanged)", kinds == {"unpaid"}, kinds)
     s.close()
+    # the settlement: under a year of counted service -> leave at 2 days a month (24), on basic: 3,200.00
+    st = c.get("/employees/staff/TT024/settlement?last_day=2026-12-31", headers=H).json()
+    sv = st.get("input") or {}
+    ck("settlement: 24 unused leave days, not 30", sv.get("leave_days_auto") == 24 or st.get("leave_days_auto") == 24,
+       (sv.get("leave_days_auto"), st.get("leave_days_auto"), sv.get("leave_note") or st.get("leave_note")))
+    ck("settlement: AED 13,200.00 (no gratuity, 3,200 leave, 10,000 December)", abs((st.get("net") or 0) - 13200) < 0.01, st.get("net"))
     est_onetime.leave_personal_unpaid(SessionLocal, emp_no="TT024")
     s = SessionLocal()
     ck("runs once", s.query(models.Setting).filter_by(key="leave_personal_unpaid_20261231").count() == 1); s.close()

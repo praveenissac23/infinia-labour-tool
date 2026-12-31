@@ -99,7 +99,17 @@ def _leave_owed(db, e, last):
         (f" - {lv.get('paid_instead'):g} paid as leave salary" if lv.get("paid_instead") else "")
     if e.joined_on:
         months = people._months_between(e.joined_on, last + timedelta(days=1))   # the last day counts as served
-        if months < 12:
+        # under a year of QUALIFYING service - unpaid leave and absence taken out, as for the gratuity - is under a
+        # year for leave too (owner, 31/12/2026: IC024, 12 months on the calendar but 360.9 days counted -> 24 days
+        # at 2 a month, not a full year's 30)
+        try:
+            g_ = M.gratuity_detail(e, db, last)
+            short = (g_.get("service_days") or 0) - (g_.get("unpaid_days") or 0) < 365 and not g_.get("mohre")
+        except Exception:
+            short = False
+        if short and months >= 12:
+            months = 12
+        if months < 12 or short:
             # Art. 29: nothing before six months, 2 days a month after.
             earned = 0.0 if months < 6 else 2.0 * months
             earned += (p.leave_opening or 0.0) if p else 0.0
