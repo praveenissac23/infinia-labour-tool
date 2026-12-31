@@ -500,6 +500,46 @@ def store_mobile(SessionLocal, new=STORE_MOBILE[0], old=STORE_MOBILE[1]):
         db.close()
 
 
+FIRST_YEAR_FIX = ("IC024", "2026-11-09", "2026-11-22")
+
+
+def leave_personal_unpaid(SessionLocal, emp_no=FIRST_YEAR_FIX[0], frm=FIRST_YEAR_FIX[1], to=FIRST_YEAR_FIX[2]):
+    """Owner, 31/12/2026: leave entered as annual vacation before one year of service was in fact unpaid leave for a
+    personal reason (entered wrongly). Its days become plain "Unpaid leave" - out of gratuity service, as any unpaid
+    leave. Pay and the leave balance do not change (they were unpaid leave already). Only those days, only once."""
+    from datetime import date as _d
+    key = "leave_personal_unpaid_20261231"
+    db = SessionLocal()
+    try:
+        if db.query(models.Setting).filter(models.Setting.key == key).first():
+            return
+        e = db.query(models.Employee).filter(models.Employee.emp_no == emp_no).first()
+        done = []
+        if e:
+            rows = (db.query(models.StaffLeave)
+                      .filter(models.StaffLeave.employee_id == e.id, models.StaffLeave.on_date >= _d.fromisoformat(frm),
+                              models.StaffLeave.on_date <= _d.fromisoformat(to)).all())
+            spells = set()
+            for r in rows:
+                if "before one year of service" in (r.reason or ""):
+                    r.reason = "Unpaid leave - personal (corrected 31/12/2026: not annual leave)"
+                    done.append(r.on_date.strftime("%d/%m/%Y"))
+                    if (r.batch or "").startswith("lr") and r.batch[2:].isdigit():
+                        spells.add(int(r.batch[2:]))
+            for lr in db.query(models.LeaveRecord).filter(models.LeaveRecord.id.in_(spells or {0})).all():
+                lr.leave_type = "unpaid"           # the leave register says so too (it is no annual leave)
+                lr.remark = ((lr.remark or "") + " - unpaid leave, personal (corrected 31/12/2026)").strip(" -")
+        db.add(models.AuditLog(action="staff_leave_saved",
+                               details=f"{emp_no}: {len(done)} day(s) {frm} to {to} set to unpaid leave (personal) - were entered as vacation before one year"))
+        db.add(models.Setting(key=key, value=json.dumps(done)))
+        db.commit()
+    except Exception as ex:
+        db.rollback()
+        _note(db, f"leave correction not made: {ex}")
+    finally:
+        db.close()
+
+
 def run(SessionLocal):
     raida_groups(SessionLocal)
     abaad_whole(SessionLocal)
@@ -510,5 +550,6 @@ def run(SessionLocal):
     vo908_v03(SessionLocal)
     nonrec_advance(SessionLocal)
     store_mobile(SessionLocal)
+    leave_personal_unpaid(SessionLocal)
     import visa
     visa.tidy_names(SessionLocal)
